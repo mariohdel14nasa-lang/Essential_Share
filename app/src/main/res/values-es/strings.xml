@@ -89,6 +89,9 @@
     <string name="feat_share_peer_select_files_hint">Elige archivos para enviarlos a este dispositivo</string>
     <string name="feat_share_sent_to_peer">Enviado a %1$s</string>
     <string name="feat_share_peer_failed">No se pudo conectar en la red local</string>
+    <string name="feat_share_received_links_title">%1$d enlaces</string>
+    <string name="feat_share_received_links_summary">%1$d enlaces recibidos</string>
+    <string name="feat_share_open_link_failed">No se pudo abrir este enlace.</string>
     <string name="feat_share_device_name">Nombre del dispositivo</string>
     <string name="feat_share_edit_device_name">Editar nombre del dispositivo</string>
     <string name="feat_share_show_receive_qr">Mostrar QR para recibir</string>

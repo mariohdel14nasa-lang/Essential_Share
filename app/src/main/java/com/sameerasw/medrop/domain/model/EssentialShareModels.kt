@@ -49,6 +49,7 @@ data class ReceivedTransferBundle(
     val senderName: String,
     val downloadBaseUrl: String? = null,
     val files: List<ReceivedFileEntry>,
+    val links: List<String> = emptyList(),
     val isAlreadySaved: Boolean = false,
     val timestamp: Long = System.currentTimeMillis(),
 ) {

@@ -1,5 +1,7 @@
 package com.sameerasw.medrop.ui.sheets
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
@@ -77,6 +79,8 @@ fun ReceivedContactBottomSheet(
     val scope = rememberCoroutineScope()
 
     var currentBundle by remember(bundle) { mutableStateOf(bundle) }
+    val receivedLinks = currentBundle.links.orEmpty()
+    val hasOnlyLinks = currentBundle.files.isEmpty() && receivedLinks.isNotEmpty()
     var isDownloading by remember { mutableStateOf(false) }
     var downloadFailed by remember(bundle) { mutableStateOf(false) }
     var downloadProgressText by remember { mutableStateOf<String?>(null) }
@@ -85,6 +89,15 @@ fun ReceivedContactBottomSheet(
     val contentAlpha = remember { Animatable(0f) }
     var sheetRippleTrigger by remember { mutableStateOf(0) }
     var avatarCenterOffset by remember { mutableStateOf<Offset?>(null) }
+
+    fun openSharedLink(link: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+        } catch (error: Exception) {
+            Log.w("ReceivedContactBottomSheet", "Could not open received link", error)
+            Toast.makeText(context, R.string.feat_share_open_link_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     LaunchedEffect(Unit) {
         avatarScale.animateTo(
@@ -166,7 +179,11 @@ fun ReceivedContactBottomSheet(
                 }
 
                 Text(
-                    text = currentBundle.primaryTitle,
+                    text = if (hasOnlyLinks) {
+                        stringResource(R.string.feat_share_received_links_title, receivedLinks.size)
+                    } else {
+                        currentBundle.primaryTitle
+                    },
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -175,10 +192,12 @@ fun ReceivedContactBottomSheet(
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                val subInfo = listOf(
-                    stringResource(R.string.feat_share_received_prefix, currentBundle.senderName),
-                    FileShareUtils.formatFileSize(currentBundle.totalSizeBytes),
-                ).joinToString(" • ")
+                val senderInfo = stringResource(R.string.feat_share_received_prefix, currentBundle.senderName)
+                val subInfo = if (hasOnlyLinks) {
+                    "$senderInfo • ${stringResource(R.string.feat_share_received_links_summary, receivedLinks.size)}"
+                } else {
+                    listOf(senderInfo, FileShareUtils.formatFileSize(currentBundle.totalSizeBytes)).joinToString(" • ")
+                }
 
                 Text(
                     text = subInfo,
@@ -214,6 +233,23 @@ fun ReceivedContactBottomSheet(
                 }
             }
 
+            if (receivedLinks.isNotEmpty()) {
+                RoundedCardContainer {
+                    receivedLinks.forEach { link ->
+                        IconToggleItem(
+                            iconRes = R.drawable.rounded_share_24,
+                            title = link,
+                            description = stringResource(R.string.feat_share_link_host),
+                            showToggle = false,
+                            onClick = {
+                                HapticUtil.performUIHaptic(view)
+                                openSharedLink(link)
+                            },
+                        )
+                    }
+                }
+            }
+
             val filesSavedToast = stringResource(R.string.feat_share_files_saved_toast)
             val downloadFailedToast = stringResource(R.string.feat_share_download_failed)
             if (downloadFailed) {
@@ -231,7 +267,10 @@ fun ReceivedContactBottomSheet(
                     if (isDownloading) return@Button
                     HapticUtil.performHeavyHaptic(view)
 
-                    if (currentBundle.isAlreadySaved) {
+                    if (hasOnlyLinks) {
+                        openSharedLink(receivedLinks.first())
+                        onDismissRequest()
+                    } else if (currentBundle.isAlreadySaved) {
                         val firstSaved = currentBundle.files.firstOrNull { !it.savedUriString.isNullOrBlank() }
                         if (firstSaved?.savedUriString != null) {
                             FileShareUtils.openFileUri(context, firstSaved.savedUriString, firstSaved.mimeType)
@@ -300,10 +339,10 @@ fun ReceivedContactBottomSheet(
                     } else {
                         Icon(
                             painter = painterResource(
-                                id = if (currentBundle.isAlreadySaved) {
-                                    R.drawable.rounded_folder_24
-                                } else {
-                                    R.drawable.rounded_download_24
+                                id = when {
+                                    hasOnlyLinks -> R.drawable.rounded_share_24
+                                    currentBundle.isAlreadySaved -> R.drawable.rounded_folder_24
+                                    else -> R.drawable.rounded_download_24
                                 },
                             ),
                             contentDescription = null,
@@ -311,10 +350,10 @@ fun ReceivedContactBottomSheet(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = if (currentBundle.isAlreadySaved) {
-                                stringResource(R.string.feat_share_open_file)
-                            } else {
-                                stringResource(R.string.feat_share_save_to_downloads)
+                            text = when {
+                                hasOnlyLinks -> stringResource(R.string.feat_share_open_link)
+                                currentBundle.isAlreadySaved -> stringResource(R.string.feat_share_open_file)
+                                else -> stringResource(R.string.feat_share_save_to_downloads)
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,

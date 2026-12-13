@@ -2,6 +2,7 @@ package com.sameerasw.medrop.services
 
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import com.google.gson.Gson
 import com.sameerasw.medrop.domain.model.NfcFileDescriptor
@@ -402,6 +403,12 @@ object EssentialShareServer {
             }
         }?.ifBlank { null } ?: "Nearby Device"
 
+        val receivedLinks = headers["x-essential-share-links"]?.let { encoded ->
+            runCatching {
+                val json = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP).toString(Charsets.UTF_8)
+                gson.fromJson(json, Array<String>::class.java).orEmpty().filter(::isWebLink).take(100)
+            }.getOrDefault(emptyList())
+        }.orEmpty()
         val savedEntries = mutableListOf<ReceivedFileEntry>()
 
         if (contentType.contains("multipart/form-data", ignoreCase = true)) {
@@ -471,12 +478,13 @@ object EssentialShareServer {
             }
         }
 
-        if (savedEntries.isNotEmpty()) {
+        if (savedEntries.isNotEmpty() || receivedLinks.isNotEmpty()) {
             val bundle = ReceivedTransferBundle(
                 transferId = UUID.randomUUID().toString(),
                 senderName = senderName,
                 files = savedEntries,
-                isAlreadySaved = true,
+                links = receivedLinks,
+                isAlreadySaved = savedEntries.isNotEmpty(),
             )
             publishReceivedTransfer(bundle)
             sendTextResponse(
@@ -513,7 +521,7 @@ object EssentialShareServer {
         } catch (_: Exception) {
             null
         }
-        if (payload == null || payload.files.isEmpty()) {
+        if (payload == null || (payload.files.isEmpty() && payload.links.orEmpty().none(::isWebLink))) {
             sendTextResponse(output, 400, "Bad Request", "text/plain", "Malformed transfer payload")
             return
         }
@@ -570,6 +578,7 @@ object EssentialShareServer {
                     downloadUrl = "$cleanBase/d/${payload.transferId}/file/${f.index}",
                 )
             },
+            links = payload.links.orEmpty().filter(::isWebLink).distinct().take(100),
             isAlreadySaved = false,
         )
     }
@@ -585,7 +594,7 @@ object EssentialShareServer {
             if (conn.responseCode in 200..299) {
                 val json = conn.inputStream.bufferedReader().use { it.readText() }
                 val payload = gson.fromJson(json, NfcTransferPayload::class.java)
-                if (payload != null && payload.files.isNotEmpty()) {
+                if (payload != null && (payload.files.isNotEmpty() || payload.links.orEmpty().any(::isWebLink))) {
                     val directPayload = if (baseUrlOverride.isNullOrBlank()) payload else payload.copy(baseUrl = baseUrlOverride)
                     return@withContext payloadToBundle(directPayload)
                 }
@@ -672,8 +681,24 @@ object EssentialShareServer {
         peerPort: Int,
         senderName: String,
         files: List<SharedFileItem>,
+        links: List<String> = emptyList(),
     ): Boolean = withContext(Dispatchers.IO) {
-        if (files.isEmpty() || peerPort !in 1..65535) return@withContext false
+        if ((files.isEmpty() && links.isEmpty()) || peerPort !in 1..65535) return@withContext false
+        val safeLinks = links.filter(::isWebLink).distinct().take(100)
+        if (files.isEmpty()) {
+            if (safeLinks.isEmpty()) return@withContext false
+            return@withContext pushBundleToPeer(
+                peerHost,
+                peerPort,
+                NfcTransferPayload(
+                    transferId = UUID.randomUUID().toString(),
+                    senderName = senderName,
+                    baseUrl = "http://$peerHost:$peerPort",
+                    files = emptyList(),
+                    links = safeLinks,
+                ),
+            )
+        }
         var infoConnection: HttpURLConnection? = null
         var uploadConnection: HttpURLConnection? = null
         try {
@@ -711,6 +736,13 @@ object EssentialShareServer {
                 doOutput = true
                 setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
                 setRequestProperty("X-Sender-Name", URLEncoder.encode(senderName, "UTF-8"))
+                if (safeLinks.isNotEmpty()) {
+                    val encodedLinks = Base64.encodeToString(
+                        gson.toJson(safeLinks).toByteArray(Charsets.UTF_8),
+                        Base64.URL_SAFE or Base64.NO_WRAP,
+                    )
+                    setRequestProperty("X-Essential-Share-Links", encodedLinks)
+                }
                 setFixedLengthStreamingMode(contentLength)
             }
             DataOutputStream(uploadConnection.outputStream.buffered()).use { output ->

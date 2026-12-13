@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -96,8 +95,6 @@ import com.sameerasw.medrop.services.EssentialShareServer
 import com.sameerasw.medrop.ui.components.buttons.ListExpandToggleButton
 import com.sameerasw.medrop.ui.core.cards.IconToggleItem
 import com.sameerasw.medrop.ui.core.containers.RoundedCardContainer
-import com.sameerasw.medrop.ui.core.menus.SegmentedDropdownMenu
-import com.sameerasw.medrop.ui.core.menus.SegmentedDropdownMenuItem
 import com.sameerasw.medrop.ui.core.sheets.EditFieldBottomSheet
 import com.sameerasw.medrop.ui.core.sheets.FieldInputType
 import com.sameerasw.medrop.ui.effects.NfcRippleEffect
@@ -171,7 +168,6 @@ fun MeDropHeaderUI(
         activeFiles.firstOrNull { FileShareUtils.isImageFile(it.mimeType, it.name) }
     }
 
-    var isActionMenuExpanded by remember { mutableStateOf(false) }
     var isEditingTitle by remember { mutableStateOf(false) }
     var isEditingDeviceName by remember { mutableStateOf(false) }
 
@@ -276,116 +272,6 @@ fun MeDropHeaderUI(
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size((headerHeight - 16.dp) * 0.34f),
-                        )
-                    }
-                }
-            }
-
-            // Action badge at bottom-right of hero area
-            Box(
-                modifier = Modifier
-                    .size(headerHeight - 16.dp)
-                    .graphicsLayer { alpha = textAlpha },
-                contentAlignment = Alignment.BottomEnd,
-            ) {
-                IconButton(
-                    onClick = {
-                        HapticUtil.performVirtualKeyHaptic(view)
-                        isActionMenuExpanded = true
-                    },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceBright,
-                        contentColor = MaterialTheme.colorScheme.primary,
-                    ),
-                    modifier = Modifier
-                        .size(44.dp)
-                        .offset(x = (-4).dp, y = (-4).dp),
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            R.drawable.rounded_edit_24,
-                        ),
-                        contentDescription = stringResource(R.string.feat_share_more_actions),
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-
-                SegmentedDropdownMenu(
-                    expanded = isActionMenuExpanded,
-                    onDismissRequest = { isActionMenuExpanded = false },
-                ) {
-                    SegmentedDropdownMenuItem(
-                        text = { Text(stringResource(R.string.feat_share_add_files)) },
-                        onClick = {
-                            isActionMenuExpanded = false
-                            HapticUtil.performVirtualKeyHaptic(view)
-                            onPickFilesClick()
-                        },
-                        leadingIcon = {
-                            Icon(
-                                painter = painterResource(R.drawable.rounded_folder_24),
-                                contentDescription = null,
-                            )
-                        },
-                    )
-
-                    if (activeMode == ShareModeType.SEND && activeFiles.isNotEmpty()) {
-                        SegmentedDropdownMenuItem(
-                            text = { Text(stringResource(R.string.feat_share_open_sheet)) },
-                            onClick = {
-                                isActionMenuExpanded = false
-                                HapticUtil.performVirtualKeyHaptic(view)
-                                onOpenShareSheetClick(ShareModeType.SEND)
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.rounded_qr_code_24),
-                                    contentDescription = null,
-                                )
-                            },
-                        )
-                        SegmentedDropdownMenuItem(
-                            text = { Text(stringResource(R.string.feat_share_rename_bundle)) },
-                            onClick = {
-                                isActionMenuExpanded = false
-                                HapticUtil.performVirtualKeyHaptic(view)
-                                isEditingTitle = true
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.rounded_edit_24),
-                                    contentDescription = null,
-                                )
-                            },
-                        )
-                        SegmentedDropdownMenuItem(
-                            text = { Text(stringResource(R.string.feat_share_clear_files)) },
-                            onClick = {
-                                isActionMenuExpanded = false
-                                HapticUtil.performVirtualKeyHaptic(view)
-                                viewModel.clearSelectedFiles(context)
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.rounded_delete_24),
-                                    contentDescription = null,
-                                )
-                            },
-                        )
-                    } else {
-                        SegmentedDropdownMenuItem(
-                            text = { Text(stringResource(R.string.feat_share_edit_device_name)) },
-                            onClick = {
-                                isActionMenuExpanded = false
-                                HapticUtil.performVirtualKeyHaptic(view)
-                                isEditingDeviceName = true
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.rounded_devices_24),
-                                    contentDescription = null,
-                                )
-                            },
                         )
                     }
                 }

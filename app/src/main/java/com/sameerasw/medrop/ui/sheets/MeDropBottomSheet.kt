@@ -437,6 +437,7 @@ fun MeDropBottomSheet(
                 peerPort = peer.port,
                 senderName = safeSettings.deviceName,
                 files = activeFiles,
+                links = activeLinks,
             )
             if (sent) {
                 activeFiles.forEach { viewModel.recordSentFile(context, it, peer.deviceName) }
@@ -1303,7 +1304,7 @@ fun MeDropBottomSheet(
                             else peer.mode.equals("SEND", ignoreCase = true)
                         }
                         val canStartTransfer = sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving ||
-                            sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty()
+                            sheetMode == ShareModeType.SEND && (activeFiles.isNotEmpty() || activeLinks.isNotEmpty())
                         val peerFailedMessage = stringResource(R.string.feat_share_wifi_direct_peer_error)
 
                         Column(
@@ -1323,7 +1324,8 @@ fun MeDropBottomSheet(
                                 Text(
                                     text = stringResource(
                                         if (sheetMode == ShareModeType.RECEIVE) R.string.feat_share_receiving_paused_desc
-                                        else R.string.feat_share_bt_select_files,
+                                        else if (activeLinks.isEmpty()) R.string.feat_share_bt_select_files
+                                        else R.string.feat_share_links_ready,
                                     ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
