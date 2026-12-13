@@ -21,9 +21,10 @@ kotlin {
 android {
     namespace = "com.sameerasw.medrop"
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
-        applicationId = "com.sameerasw.medrop"
+        applicationId = "com.essential.share"
         minSdk = 26
         targetSdk = 37
         versionCode = 4
@@ -84,7 +85,7 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.gson)
     implementation(libs.zxing.core)
-    implementation(libs.play.services.wearable)
+    implementation(project(":island-sdk-compose"))
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

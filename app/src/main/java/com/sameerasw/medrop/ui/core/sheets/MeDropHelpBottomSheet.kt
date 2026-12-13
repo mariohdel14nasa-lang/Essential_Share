@@ -105,7 +105,7 @@ fun MeDropHelpBottomSheet(onDismissRequest: () -> Unit) {
                             val mailUri = "mailto:mail@sameerasw.com".toUri()
                             val emailIntent =
                                 Intent(Intent.ACTION_SENDTO, mailUri).apply {
-                                    putExtra(Intent.EXTRA_SUBJECT, "Hello from MeDrop")
+                                    putExtra(Intent.EXTRA_SUBJECT, "Hello from Essential Share")
                                 }
                             try {
                                 context.startActivity(

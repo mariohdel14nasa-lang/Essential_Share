@@ -7,16 +7,16 @@ class MeDropRepository(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun getMeDropSettingsJson(): String? = prefs.getString(KEY_MEDROP_SETTINGS_JSON, null)
+    fun getShareSettingsJson(): String? = prefs.getString(KEY_ESSENTIAL_SHARE_SETTINGS_JSON, null)
 
-    fun setMeDropSettingsJson(json: String?) {
-        prefs.edit().putString(KEY_MEDROP_SETTINGS_JSON, json).apply()
+    fun setShareSettingsJson(json: String?) {
+        prefs.edit().putString(KEY_ESSENTIAL_SHARE_SETTINGS_JSON, json).apply()
     }
 
-    fun isMeDropAllowWhenLocked(): Boolean = prefs.getBoolean(KEY_MEDROP_ALLOW_WHEN_LOCKED, true)
+    fun isAllowWhenLocked(): Boolean = prefs.getBoolean(KEY_ALLOW_WHEN_LOCKED, true)
 
-    fun setMeDropAllowWhenLocked(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_MEDROP_ALLOW_WHEN_LOCKED, enabled).apply()
+    fun setAllowWhenLocked(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ALLOW_WHEN_LOCKED, enabled).apply()
     }
 
     fun isPitchBlackThemeEnabled(): Boolean = prefs.getBoolean(KEY_PITCH_BLACK_THEME, false)
@@ -44,9 +44,9 @@ class MeDropRepository(context: Context) {
     }
 
     companion object {
-        private const val PREFS_NAME = "medrop_preferences"
-        const val KEY_MEDROP_SETTINGS_JSON = "medrop_settings_json"
-        const val KEY_MEDROP_ALLOW_WHEN_LOCKED = "medrop_allow_when_locked"
+        private const val PREFS_NAME = "essential_share_preferences"
+        const val KEY_ESSENTIAL_SHARE_SETTINGS_JSON = "essential_share_settings_json"
+        const val KEY_ALLOW_WHEN_LOCKED = "allow_when_locked"
         const val KEY_PITCH_BLACK_THEME = "pitch_black_theme"
         const val KEY_BLUR_ENABLED = "blur_enabled"
         const val KEY_DEVELOPER_MODE_ENABLED = "developer_mode_enabled"

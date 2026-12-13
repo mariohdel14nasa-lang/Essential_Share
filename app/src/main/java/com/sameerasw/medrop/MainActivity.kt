@@ -1,17 +1,21 @@
 package com.sameerasw.medrop
 
-import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.res.Configuration
+import android.nfc.NdefMessage
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import com.google.gson.Gson
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,11 +42,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -55,29 +59,32 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.google.gson.Gson
-import com.sameerasw.medrop.data.repository.MeDropRepository
-import com.sameerasw.medrop.domain.model.MeDropProfileType
-import com.sameerasw.medrop.domain.model.MeDropSettings
+import com.sameerasw.medrop.domain.model.EssentialShareSettings
+import com.sameerasw.medrop.domain.model.ReceivedTransferBundle
+import com.sameerasw.medrop.domain.model.ShareModeType
+import com.sameerasw.medrop.services.BackgroundReceiveService
+import com.sameerasw.medrop.services.EssentialShareServer
 import com.sameerasw.medrop.ui.activities.SettingsActivity
 import com.sameerasw.medrop.ui.components.MeDropFloatingToolbar
 import com.sameerasw.medrop.ui.components.ToolbarItem
-import com.sameerasw.medrop.ui.core.sheets.PermissionItem
-import com.sameerasw.medrop.ui.core.sheets.PermissionsBottomSheet
+import com.sameerasw.medrop.ui.effects.NfcRippleEffect
 import com.sameerasw.medrop.ui.features.MeDropHeaderUI
-import com.sameerasw.medrop.ui.features.MeDropProfileFieldsUI
+import com.sameerasw.medrop.ui.features.MeDropModeContentUI
 import com.sameerasw.medrop.ui.modifiers.BlurDirection
 import com.sameerasw.medrop.ui.modifiers.progressiveBlur
+import com.sameerasw.medrop.ui.sheets.ReceivedContactBottomSheet
 import com.sameerasw.medrop.ui.theme.MeDropTheme
+import com.sameerasw.medrop.utils.FileShareUtils
 import com.sameerasw.medrop.utils.HapticUtil
-import com.sameerasw.medrop.utils.MeDropContactPickerHelper
-import com.sameerasw.medrop.utils.PermissionUtils
+import com.sameerasw.medrop.utils.MeDropNfcManager
 import com.sameerasw.medrop.viewmodels.MeDropViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -115,7 +122,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 })
                 fadeOut.start()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 splashScreenViewProvider.remove()
             }
         }
@@ -128,6 +135,47 @@ class MainActivity : AppCompatActivity() {
         setContent {
             val context = LocalContext.current
             val viewModel: MeDropViewModel = viewModel()
+            val scope = rememberCoroutineScope()
+            val localNetworkPermission = "android.permission.ACCESS_LOCAL_NETWORK"
+            var hasLocalNetworkAccess by remember {
+                mutableStateOf(
+                    Build.VERSION.SDK_INT < 37 ||
+                        ContextCompat.checkSelfPermission(context, localNetworkPermission) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED,
+                )
+            }
+            val localNetworkPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                hasLocalNetworkAccess = granted
+            }
+            var hasNotificationPermission by remember {
+                mutableStateOf(
+                    Build.VERSION.SDK_INT < 33 ||
+                        ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED,
+                )
+            }
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                hasNotificationPermission = granted
+                if (Build.VERSION.SDK_INT >= 37 && !hasLocalNetworkAccess) {
+                    localNetworkPermissionLauncher.launch(localNetworkPermission)
+                }
+            }
+            val requestLocalNetworkAccess = {
+                if (Build.VERSION.SDK_INT >= 37 && !hasLocalNetworkAccess) {
+                    localNetworkPermissionLauncher.launch(localNetworkPermission)
+                }
+            }
+            val requestBackgroundReceiveAccess = {
+                if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission) {
+                    notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    requestLocalNetworkAccess()
+                }
+            }
 
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner) {
@@ -135,6 +183,10 @@ class MainActivity : AppCompatActivity() {
                     LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
                             viewModel.check(context)
+                            hasLocalNetworkAccess =
+                                Build.VERSION.SDK_INT < 37 ||
+                                    ContextCompat.checkSelfPermission(context, localNetworkPermission) ==
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED
                         }
                     }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -147,188 +199,267 @@ class MainActivity : AppCompatActivity() {
 
             val isPitchBlackThemeEnabled by viewModel.isPitchBlackThemeEnabled
             val isBlurEnabled by viewModel.isBlurEnabled
-            val hasContactsPerm by viewModel.hasContactsPermission
-            val settings by viewModel.meDropSettings
-            val safeSettings = settings ?: MeDropSettings()
+            val settings by viewModel.shareSettings
+            val safeSettings = settings ?: EssentialShareSettings()
+            val currentSettings by rememberUpdatedState(safeSettings)
 
-            var receivedContact by remember { mutableStateOf<com.sameerasw.medrop.utils.ReceivedContact?>(null) }
+            var receivedBundle by remember { mutableStateOf<ReceivedTransferBundle?>(null) }
 
             val activity = context as? androidx.activity.ComponentActivity
-            val mainView = androidx.compose.ui.platform.LocalView.current
+            val mainView = LocalView.current
+
+            val triggerIncomingFeedback = {
+                val loc = IntArray(2)
+                mainView.getLocationInWindow(loc)
+                val cx = loc[0] + (mainView.width / 2f)
+                val cy = loc[1] + (mainView.height / 2f)
+                if (currentSettings.showRipple) {
+                    triggerLiquidRipple(cx, cy)
+                }
+                HapticUtil.performHeavyHaptic(mainView)
+            }
+
+            val handleIncomingTransfer: (ReceivedTransferBundle) -> Unit = { bundle ->
+                triggerIncomingFeedback()
+                if (bundle.isAlreadySaved) {
+                    viewModel.recordReceivedBundle(context, bundle)
+                    receivedBundle = bundle
+                } else if (currentSettings.autoAcceptTransfers) {
+                    scope.launch {
+                        try {
+                            val saved = EssentialShareServer.downloadBundleToDevice(context, bundle)
+                            if (saved.isAlreadySaved) {
+                                viewModel.recordReceivedBundle(context, saved)
+                                receivedBundle = saved
+                            } else {
+                                receivedBundle = bundle
+                            }
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            Log.e("MainActivity", "Failed to automatically save incoming transfer", error)
+                            receivedBundle = bundle
+                        }
+                    }
+                } else {
+                    receivedBundle = bundle
+                }
+            }
+
+            // Collect incoming Wi-Fi / HTTP transfers & sent transfer logs
+            LaunchedEffect(Unit) {
+                EssentialShareServer.receivedTransfers.collect { bundle ->
+                    handleIncomingTransfer(bundle)
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                EssentialShareServer.sentFilesEvents.collect { sentItem ->
+                    viewModel.recordSentFile(context, sentItem)
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                EssentialShareServer.pendingReceivedTransfers(context).firstOrNull()?.let { pending ->
+                    if (receivedBundle == null) receivedBundle = pending
+                }
+            }
+
+            // Handle incoming NFC or Share intents
             LaunchedEffect(activity?.intent) {
                 activity?.intent?.let { intent ->
-                    if (intent.action == android.nfc.NfcAdapter.ACTION_NDEF_DISCOVERED) {
-                        val rawMsgs = intent.getParcelableArrayExtra(android.nfc.NfcAdapter.EXTRA_NDEF_MESSAGES)
-                        if (rawMsgs != null) {
-                            for (raw in rawMsgs) {
-                                val msg = raw as? android.nfc.NdefMessage ?: continue
-                                for (rec in msg.records) {
-                                    val text = String(rec.payload, Charsets.UTF_8)
-                                    if (text.contains("BEGIN:VCARD", ignoreCase = true)) {
-                                        val start = text.indexOf("BEGIN:VCARD", ignoreCase = true)
-                                        val clean = text.substring(start)
-                                        val parsed = com.sameerasw.medrop.utils.VCardParser.parse(clean)
-                                        if (parsed != null) {
-                                            val loc = IntArray(2)
-                                            mainView.getLocationInWindow(loc)
-                                            val cx = loc[0] + (mainView.width / 2f)
-                                            val cy = loc[1] + (mainView.height / 2f)
-                                            MainActivity.triggerLiquidRipple(cx, cy)
-                                            HapticUtil.performHeavyHaptic(mainView)
-                                            receivedContact = parsed
-                                            break
-                                        }
+                    when (intent.action) {
+                        NfcAdapter.ACTION_NDEF_DISCOVERED -> {
+                            val rawMsgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES, NdefMessage::class.java)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES)
+                            }
+                            if (rawMsgs != null) {
+                                for (raw in rawMsgs) {
+                                    val msg = raw as? NdefMessage ?: continue
+                                    val parsed = MeDropNfcManager.parseNdefMessage(msg)
+                                    if (parsed != null) {
+                                        triggerIncomingFeedback()
+                                        receivedBundle = parsed
+                                        break
                                     }
                                 }
                             }
+                        }
+                        Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                            val streamUris = FileShareUtils.extractSharedUris(intent)
+                            if (streamUris.isNotEmpty()) {
+                                viewModel.addFilesFromUris(context, streamUris)
+                            }
+                            viewModel.setActiveMode(context, ShareModeType.SEND)
+                        }
+                        BackgroundReceiveService.ACTION_OPEN_RECEIVED -> {
+                            intent.getStringExtra(BackgroundReceiveService.EXTRA_TRANSFER_JSON)?.let { json ->
+                                runCatching {
+                                    Gson().fromJson(json, ReceivedTransferBundle::class.java)
+                                }.getOrNull()?.let { bundle ->
+                                    receivedBundle = bundle
+                                }
+                            }
+                        }
+                        "com.sameerasw.medrop.action.SHARE" -> {
+                            val mode = intent.getStringExtra("extra_share_mode")
+                                ?.let { runCatching { ShareModeType.valueOf(it) }.getOrNull() }
+                                ?: ShareModeType.SEND
+                            viewModel.setActiveMode(context, mode)
                         }
                     }
                 }
             }
 
-            DisposableEffect(activity, lifecycleOwner, safeSettings.enableReceiving) {
+            val activeFiles = safeSettings.activeSelectedFiles()
+            val shouldListenForNfc = hasLocalNetworkAccess && safeSettings.enableReceiving &&
+                safeSettings.activeMode == ShareModeType.SEND && activeFiles.isEmpty()
+            val shouldBroadcastNfc = hasLocalNetworkAccess && (
+                (safeSettings.activeMode == ShareModeType.SEND && activeFiles.isNotEmpty()) ||
+                    (safeSettings.activeMode == ShareModeType.RECEIVE && safeSettings.enableReceiving)
+                )
+
+            // Use reader mode only when this phone is waiting for an incoming NFC transfer.
+            DisposableEffect(
+                activity,
+                lifecycleOwner,
+                shouldListenForNfc,
+                safeSettings.autoAcceptTransfers,
+            ) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
-                        if (activity != null && safeSettings.enableReceiving) {
-                            com.sameerasw.medrop.utils.MeDropNfcManager.enableReaderMode(activity) { vcardStr ->
-                                val parsed = com.sameerasw.medrop.utils.VCardParser.parse(vcardStr)
-                                if (parsed != null) {
-                                    val loc = IntArray(2)
-                                    mainView.getLocationInWindow(loc)
-                                    val cx = loc[0] + (mainView.width / 2f)
-                                    val cy = loc[1] + (mainView.height / 2f)
-                                    MainActivity.triggerLiquidRipple(cx, cy)
-                                    HapticUtil.performHeavyHaptic(mainView)
-                                    receivedContact = parsed
-                                }
+                        if (activity != null && shouldListenForNfc) {
+                            MeDropNfcManager.enableReaderMode(activity) { bundle ->
+                                handleIncomingTransfer(bundle)
                             }
                         }
                     } else if (event == Lifecycle.Event.ON_PAUSE) {
                         if (activity != null) {
-                            com.sameerasw.medrop.utils.MeDropNfcManager.disableReaderMode(activity)
+                            MeDropNfcManager.disableReaderMode(activity)
                         }
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
-                if (activity != null) {
-                    if (safeSettings.enableReceiving) {
-                        com.sameerasw.medrop.utils.MeDropNfcManager.enableReaderMode(activity) { vcardStr ->
-                            val parsed = com.sameerasw.medrop.utils.VCardParser.parse(vcardStr)
-                            if (parsed != null) {
-                                val loc = IntArray(2)
-                                mainView.getLocationInWindow(loc)
-                                val cx = loc[0] + (mainView.width / 2f)
-                                val cy = loc[1] + (mainView.height / 2f)
-                                MainActivity.triggerLiquidRipple(cx, cy)
-                                HapticUtil.performHeavyHaptic(mainView)
-                                receivedContact = parsed
-                            }
-                        }
-                    } else {
-                        com.sameerasw.medrop.utils.MeDropNfcManager.disableReaderMode(activity)
+                if (activity != null && shouldListenForNfc) {
+                    MeDropNfcManager.enableReaderMode(activity) { bundle ->
+                        handleIncomingTransfer(bundle)
                     }
                 }
                 onDispose {
                     lifecycleOwner.lifecycle.removeObserver(observer)
                     if (activity != null) {
-                        com.sameerasw.medrop.utils.MeDropNfcManager.disableReaderMode(activity)
+                        MeDropNfcManager.disableReaderMode(activity)
                     }
                 }
             }
 
-            val entranceProgress = remember { androidx.compose.animation.core.Animatable(0f) }
+            LaunchedEffect(safeSettings.activeMode, safeSettings.enableReceiving, hasLocalNetworkAccess) {
+                if (safeSettings.activeMode == ShareModeType.RECEIVE) {
+                    if (safeSettings.enableReceiving && hasLocalNetworkAccess) {
+                        BackgroundReceiveService.start(context)
+                    } else if (!safeSettings.enableReceiving) {
+                        BackgroundReceiveService.stop(context)
+                    }
+                }
+            }
+
+            // Publish the outgoing bundle in Send mode or the upload page in Receive mode.
+            DisposableEffect(
+                activity,
+                activeFiles,
+                safeSettings.activeMode,
+                safeSettings.enableReceiving,
+                safeSettings.enableWebFallback,
+                shouldBroadcastNfc,
+            ) {
+                val broadcastOwner = Any()
+                if (activity != null && shouldBroadcastNfc) {
+                    scope.launch {
+                        MeDropNfcManager.startBroadcast(activity, safeSettings, broadcastOwner)
+                    }
+                }
+                onDispose {
+                    if (activity != null) {
+                        scope.launch {
+                            MeDropNfcManager.stopBroadcast(activity, broadcastOwner)
+                        }
+                    }
+                }
+            }
+
+            val view = LocalView.current
+            val density = LocalDensity.current
+
+            val minHeaderHeight = 140.dp
+            val maxHeaderHeight = 320.dp
+            var headerHeight by remember { mutableStateOf(maxHeaderHeight) }
+
+            val entranceProgress = remember { Animatable(0f) }
             LaunchedEffect(Unit) {
-                kotlinx.coroutines.delay(250)
                 entranceProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(
-                        durationMillis = 1200,
-                        easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0.0f, 0f, 1.0f)
-                    )
+                    animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
                 )
             }
 
-            val density = LocalDensity.current
-            val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-            val screenWidth = configuration.screenWidthDp.dp
-            val screenHeight = configuration.screenHeightDp.dp
-            val minHeaderHeight = 200.dp
-            val maxHeaderHeight = minOf(screenWidth, screenHeight * 0.6f).coerceAtLeast(minHeaderHeight)
-            var headerHeight by remember { mutableStateOf(minHeaderHeight) }
-
-            val view = LocalView.current
-            val scope = rememberCoroutineScope()
-
-            val enabledTabs = remember(safeSettings) {
-                val list = mutableListOf(MeDropProfileType.CONTACT)
-                if (safeSettings.professionalProfile.enabled) {
-                    list.add(MeDropProfileType.PROFESSIONAL)
+            val enabledTabs = remember(safeSettings.receiveTabEnabled, safeSettings.historyTabEnabled) {
+                buildList {
+                    add(ShareModeType.SEND)
+                    if (safeSettings.receiveTabEnabled) add(ShareModeType.RECEIVE)
+                    if (safeSettings.historyTabEnabled) add(ShareModeType.HISTORY)
                 }
-                if (safeSettings.customProfile.enabled) {
-                    list.add(MeDropProfileType.CUSTOM)
-                }
-                list
+            }
+
+            val initialPageIndex = remember(enabledTabs) {
+                val idx = enabledTabs.indexOf(safeSettings.activeMode)
+                if (idx >= 0) idx else 0
             }
 
             val pagerState = rememberPagerState(
-                initialPage = 0,
-                pageCount = { enabledTabs.size }
+                initialPage = initialPageIndex,
+                pageCount = { enabledTabs.size },
             )
 
-            // Adjust pager page if tabs count changes
-            LaunchedEffect(enabledTabs) {
-                if (pagerState.currentPage >= enabledTabs.size) {
-                    pagerState.scrollToPage(0)
+            LaunchedEffect(enabledTabs, safeSettings.activeMode) {
+                val targetIndex = enabledTabs.indexOf(safeSettings.activeMode)
+                if (targetIndex >= 0 && targetIndex != pagerState.currentPage && targetIndex < enabledTabs.size) {
+                    pagerState.animateScrollToPage(targetIndex)
                 }
             }
 
-            // Haptics and active profile sync on tab switch
             LaunchedEffect(pagerState) {
-                var isFirst = true
                 snapshotFlow { pagerState.currentPage }.collect { page ->
-                    if (isFirst) {
-                        isFirst = false
-                    } else {
-                        HapticUtil.performHeavyHaptic(view)
-                        val selectedType = enabledTabs.getOrNull(page)
-                        if (selectedType != null && selectedType != safeSettings.activeProfileType) {
-                            viewModel.setMeDropActiveProfile(context, selectedType)
-                        }
+                    val mode = enabledTabs.getOrNull(page)
+                    if (mode != null && mode != safeSettings.activeMode) {
+                        viewModel.setActiveMode(context, mode)
                     }
                 }
             }
 
-            var showPermissionsSheet by remember { mutableStateOf(false) }
-
-            val contactPickerLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.StartActivityForResult()
-            ) { result ->
-                if (result.resultCode == Activity.RESULT_OK) {
-                    result.data?.data?.let { uri ->
-                        scope.launch {
-                            val pickedContact = MeDropContactPickerHelper.processResult(uri, context)
-                            viewModel.setMeDropContact(context, pickedContact)
-                        }
-                    }
+            val filePickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenMultipleDocuments(),
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    viewModel.addFilesFromUris(context, uris)
                 }
             }
 
-            val requestPermissionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestPermission()
-            ) { isGranted ->
-                viewModel.hasContactsPermission.value = isGranted
-                if (isGranted) {
-                    showPermissionsSheet = false
-                    contactPickerLauncher.launch(MeDropContactPickerHelper.buildPickIntent())
+            val mediaPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.GetMultipleContents(),
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    viewModel.addFilesFromUris(context, uris)
                 }
             }
 
-            val onPickContactClick = {
-                if (PermissionUtils.hasContactsPermission(context)) {
-                    contactPickerLauncher.launch(MeDropContactPickerHelper.buildPickIntent())
-                } else {
-                    showPermissionsSheet = true
-                }
+            val onPickFilesClick = {
+                filePickerLauncher.launch(arrayOf("*/*"))
+            }
+
+            val onPickMediaClick = {
+                mediaPickerLauncher.launch("image/*")
             }
 
             val nestedScrollConnection =
@@ -376,39 +507,39 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-            val toolbarItems = enabledTabs.mapIndexed { index, type ->
-                when (type) {
-                    MeDropProfileType.CONTACT -> ToolbarItem(
-                        iconRes = R.drawable.medrop_logo,
-                        labelRes = R.string.feat_medrop_profile_contact,
+            val toolbarItems = enabledTabs.mapIndexed { index, mode ->
+                when (mode) {
+                    ShareModeType.SEND -> ToolbarItem(
+                        iconRes = R.drawable.rounded_upload_24,
+                        labelRes = R.string.feat_share_tab_send,
                         onClick = {
                             scope.launch {
                                 pagerState.animateScrollToPage(index, animationSpec = tween(300))
                             }
-                        }
+                        },
                     )
-                    MeDropProfileType.PROFESSIONAL -> ToolbarItem(
-                        iconRes = R.drawable.rounded_work_24,
-                        labelRes = R.string.feat_medrop_profile_professional,
+                    ShareModeType.RECEIVE -> ToolbarItem(
+                        iconRes = R.drawable.rounded_download_24,
+                        labelRes = R.string.feat_share_tab_receive,
                         onClick = {
                             scope.launch {
                                 pagerState.animateScrollToPage(index, animationSpec = tween(300))
                             }
-                        }
+                        },
                     )
-                    MeDropProfileType.CUSTOM -> ToolbarItem(
-                        iconRes = R.drawable.rounded_id_card_24,
-                        labelRes = R.string.feat_medrop_profile_custom,
+                    ShareModeType.HISTORY -> ToolbarItem(
+                        iconRes = R.drawable.rounded_history_24,
+                        labelRes = R.string.feat_share_tab_history,
                         onClick = {
                             scope.launch {
                                 pagerState.animateScrollToPage(index, animationSpec = tween(300))
                             }
-                        }
+                        },
                     )
                 }
             }
 
-            val activeProfileType = enabledTabs.getOrNull(pagerState.currentPage) ?: MeDropProfileType.CONTACT
+            val activeMode = enabledTabs.getOrNull(pagerState.currentPage) ?: ShareModeType.SEND
 
             MeDropTheme(pitchBlackTheme = isPitchBlackThemeEnabled) {
                 Scaffold(
@@ -445,19 +576,23 @@ class MainActivity : AppCompatActivity() {
                                     .nestedScroll(nestedScrollConnection)
                                     .verticalScroll(rememberScrollState()),
                         ) {
-                            val expansionFraction = ((headerHeight - minHeaderHeight) / (maxHeaderHeight - minHeaderHeight)).coerceIn(0f, 1f)
-                            val topSpacerHeight = (WindowInsets.statusBars.asPaddingValues().calculateTopPadding() * (1f - expansionFraction)) - (24.dp * expansionFraction)
+                            val expansionFraction =
+                                ((headerHeight - minHeaderHeight) / (maxHeaderHeight - minHeaderHeight)).coerceIn(0f, 1f)
+                            val topSpacerHeight =
+                                (WindowInsets.statusBars.asPaddingValues().calculateTopPadding() * (1f - expansionFraction)) -
+                                    (24.dp * expansionFraction)
                             Spacer(
-                                modifier =
-                                    Modifier.height(topSpacerHeight.coerceAtLeast(-24.dp)),
+                                modifier = Modifier.height(topSpacerHeight.coerceAtLeast((-24).dp)),
                             )
 
-                            // Common Top Header: Photo (with morphing shape) & Contact Name
                             MeDropHeaderUI(
                                 viewModel = viewModel,
                                 headerHeight = headerHeight,
-                                activeProfileType = activeProfileType,
-                                onPickContactClick = onPickContactClick,
+                                activeMode = activeMode,
+                                onPickFilesClick = onPickFilesClick,
+                                onOpenShareSheetClick = { modeToOpen ->
+                                    viewModel.setActiveMode(context, modeToOpen)
+                                },
                                 entranceProgress = entranceProgress.value,
                                 modifier = Modifier.padding(top = (4.dp * (1f - expansionFraction))),
                             )
@@ -465,22 +600,30 @@ class MainActivity : AppCompatActivity() {
                             val contentOffsetY = with(density) { (1f - entranceProgress.value) * 300.dp.toPx() }
                             val contentAlpha = entranceProgress.value.coerceIn(0f, 1f)
 
-                            // Swipeable Fields Area per Tab (smoothly slides up from bottom)
-                            if (safeSettings.contact != null) {
-                                HorizontalPager(
-                                    state = pagerState,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .offset { androidx.compose.ui.unit.IntOffset(0, contentOffsetY.toInt()) }
-                                        .graphicsLayer { alpha = contentAlpha },
-                                    verticalAlignment = Alignment.Top,
-                                ) { page ->
-                                    val currentProfileType = enabledTabs.getOrNull(page) ?: MeDropProfileType.CONTACT
-                                    MeDropProfileFieldsUI(
-                                        viewModel = viewModel,
-                                        profileType = currentProfileType,
-                                    )
-                                }
+                            HorizontalPager(
+                                state = pagerState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .offset { IntOffset(0, contentOffsetY.toInt()) }
+                                    .graphicsLayer { alpha = contentAlpha },
+                                verticalAlignment = Alignment.Top,
+                            ) { page ->
+                                val pageMode = enabledTabs.getOrNull(page) ?: ShareModeType.SEND
+                                MeDropModeContentUI(
+                                    viewModel = viewModel,
+                                    mode = pageMode,
+                                    onPickFilesClick = onPickFilesClick,
+                                    onPickMediaClick = onPickMediaClick,
+                                    onOpenShareSheetClick = { modeToOpen ->
+                                        viewModel.setActiveMode(context, modeToOpen)
+                                    },
+                                    onPeerBundleReceived = { bundle ->
+                                        triggerIncomingFeedback()
+                                        receivedBundle = bundle
+                                    },
+                                    onRequestLocalNetworkAccess = requestLocalNetworkAccess,
+                                    onRequestBackgroundReceiveAccess = requestBackgroundReceiveAccess,
+                                )
                             }
 
                             Spacer(
@@ -497,7 +640,7 @@ class MainActivity : AppCompatActivity() {
                         val isTileAdded by viewModel.isTileAdded
                         MeDropFloatingToolbar(
                             items = toolbarItems,
-                            selectedIndex = pagerState.currentPage.coerceIn(0, toolbarItems.size - 1),
+                            selectedIndex = pagerState.currentPage.coerceIn(0, (toolbarItems.size - 1).coerceAtLeast(0)),
                             fabIconRes = R.drawable.rounded_settings_24,
                             fabHasBadge = !isTileAdded,
                             fabAction = {
@@ -509,37 +652,23 @@ class MainActivity : AppCompatActivity() {
                             modifier =
                                 Modifier
                                     .align(Alignment.BottomCenter)
-                                    .offset { androidx.compose.ui.unit.IntOffset(0, toolbarOffsetY.toInt()) }
+                                    .offset { IntOffset(0, toolbarOffsetY.toInt()) }
                                     .graphicsLayer { alpha = entranceProgress.value }
                                     .zIndex(1f),
                         )
                     }
 
-                    if (showPermissionsSheet) {
-                        val permItems = listOf(
-                            PermissionItem(
-                                iconRes = R.drawable.rounded_contacts_product_24,
-                                title = stringResource(R.string.perm_contacts_title),
-                                description = stringResource(R.string.perm_contacts_desc),
-                                isGranted = hasContactsPerm,
-                                actionLabel = stringResource(R.string.perm_action_grant),
-                                action = {
-                                    requestPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
-                                }
-                            )
-                        )
-
-                        PermissionsBottomSheet(
-                            onDismissRequest = { showPermissionsSheet = false },
-                            featureTitle = stringResource(R.string.feat_medrop_title),
-                            permissions = permItems
-                        )
-                    }
-
-                    receivedContact?.let { contact ->
-                        com.sameerasw.medrop.ui.sheets.ReceivedContactBottomSheet(
-                            contact = contact,
-                            onDismissRequest = { receivedContact = null }
+                    receivedBundle?.let { bundle ->
+                        ReceivedContactBottomSheet(
+                            bundle = bundle,
+                            onSaved = { saved ->
+                                viewModel.recordReceivedBundle(context, saved)
+                                EssentialShareServer.acknowledgeReceivedTransfer(context, saved.transferId)
+                            },
+                            onDismissRequest = {
+                                EssentialShareServer.acknowledgeReceivedTransfer(context, bundle.transferId)
+                                receivedBundle = EssentialShareServer.pendingReceivedTransfers(context).firstOrNull()
+                            },
                         )
                     }
                 }
@@ -549,7 +678,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        BackgroundReceiveService.onActivityStarted()
         activeDecorView = window.decorView
+    }
+
+    override fun onStop() {
+        BackgroundReceiveService.onActivityStopped()
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -562,14 +697,14 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private var activeDecorView: android.view.View? = null
-        private var activeRippleEffect: com.sameerasw.medrop.ui.effects.NfcRippleEffect? = null
+        private var activeRippleEffect: NfcRippleEffect? = null
 
         fun triggerLiquidRipple(cx: Float, cy: Float) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val decor = activeDecorView ?: return
                 var ripple = activeRippleEffect
                 if (ripple == null) {
-                    ripple = com.sameerasw.medrop.ui.effects.NfcRippleEffect(decor)
+                    ripple = NfcRippleEffect(decor)
                     activeRippleEffect = ripple
                 }
                 ripple.animate(cx, cy)

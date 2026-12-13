@@ -8,8 +8,9 @@ import android.service.quicksettings.TileService
 import com.google.gson.Gson
 import com.sameerasw.medrop.R
 import com.sameerasw.medrop.data.repository.MeDropRepository
-import com.sameerasw.medrop.domain.model.MeDropSettings
-import com.sameerasw.medrop.ui.activities.MeDropActivity
+import com.sameerasw.medrop.domain.model.EssentialShareSettings
+import com.sameerasw.medrop.MainActivity
+import com.sameerasw.medrop.utils.FileShareUtils
 
 class MeDropTileService : TileService() {
 
@@ -36,23 +37,30 @@ class MeDropTileService : TileService() {
     private fun updateTile() {
         val tile = qsTile ?: return
         val repo = MeDropRepository(this)
-        val settingsJson = repo.getMeDropSettingsJson()
+        val settingsJson = repo.getShareSettingsJson()
 
-        var subtitle = getString(R.string.feat_medrop_set_up)
-        var state = Tile.STATE_INACTIVE
+        var subtitle = getString(R.string.feat_share_tile_ready)
+        var state = Tile.STATE_ACTIVE
 
         if (settingsJson != null) {
             try {
-                val settings = Gson().fromJson(settingsJson, MeDropSettings::class.java)
-                if (settings.contact != null) {
-                    state = Tile.STATE_ACTIVE
-                    subtitle = settings.contact.displayName
+                val settings = Gson().fromJson(settingsJson, EssentialShareSettings::class.java)
+                val active = settings.activeSelectedFiles()
+                if (active.isNotEmpty()) {
+                    subtitle = getString(
+                        R.string.feat_share_files_summary,
+                        active.size,
+                        FileShareUtils.formatFileSize(settings.totalSelectedSize()),
+                    )
+                } else if (!settings.enableReceiving) {
+                    state = Tile.STATE_INACTIVE
+                    subtitle = getString(R.string.feat_medrop_set_up)
                 }
             } catch (_: Exception) {}
         }
 
         tile.state = state
-        tile.label = getString(R.string.feat_medrop_title)
+        tile.label = getString(R.string.app_name)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = subtitle
         }
@@ -62,16 +70,18 @@ class MeDropTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val repo = MeDropRepository(this)
-        val allowWhenLocked = repo.isMeDropAllowWhenLocked()
+        val allowWhenLocked = repo.isAllowWhenLocked()
 
         val launchAction = {
-            val intent = Intent(this, MeDropActivity::class.java).apply {
+            val intent = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 val pendingIntent = PendingIntent.getActivity(
-                    this, 0, intent,
-                    PendingIntent.FLAG_IMMUTABLE
+                    this,
+                    0,
+                    intent,
+                    PendingIntent.FLAG_IMMUTABLE,
                 )
                 startActivityAndCollapse(pendingIntent)
             } else {

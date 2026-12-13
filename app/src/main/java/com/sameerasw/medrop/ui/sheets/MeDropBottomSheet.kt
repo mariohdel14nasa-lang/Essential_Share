@@ -1,11 +1,18 @@
 package com.sameerasw.medrop.ui.sheets
 
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
-import android.graphics.Matrix
+import android.os.Build
+import android.util.Log
 import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -25,23 +32,33 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,11 +66,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -69,15 +89,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.toPath
 import androidx.lifecycle.Lifecycle
@@ -86,129 +107,375 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.sameerasw.medrop.MainActivity
 import com.sameerasw.medrop.R
-import com.sameerasw.medrop.domain.model.MeDropProfileType
-import com.sameerasw.medrop.domain.model.MeDropSettings
+import com.sameerasw.medrop.domain.model.EssentialShareSettings
+import com.sameerasw.medrop.domain.model.ReceivedTransferBundle
+import com.sameerasw.medrop.domain.model.ShareModeType
+import com.sameerasw.medrop.services.BackgroundReceiveService
+import com.sameerasw.medrop.services.EssentialShareServer
 import com.sameerasw.medrop.services.MeDropHceService
-import com.sameerasw.medrop.ui.core.cards.IconToggleItem
-import com.sameerasw.medrop.ui.core.containers.RoundedCardContainer
 import com.sameerasw.medrop.ui.core.pickers.SegmentedPicker
-import com.sameerasw.medrop.ui.core.sheets.MeDropBottomSheetContainer
-import com.sameerasw.medrop.ui.effects.NfcRippleEffect
-import androidx.compose.foundation.shape.RoundedCornerShape
 import com.sameerasw.medrop.ui.core.sheets.EditFieldBottomSheet
 import com.sameerasw.medrop.ui.core.sheets.FieldInputType
+import com.sameerasw.medrop.ui.core.sheets.MeDropBottomSheetContainer
+import com.sameerasw.medrop.ui.core.containers.RoundedCardContainer
+import com.sameerasw.medrop.ui.effects.NfcRippleEffect
 import com.sameerasw.medrop.ui.theme.Shapes
+import com.sameerasw.medrop.utils.BluetoothTransferManager
+import com.sameerasw.medrop.utils.FileShareUtils
 import com.sameerasw.medrop.utils.HapticUtil
 import com.sameerasw.medrop.utils.MeDropNfcManager
+import com.sameerasw.medrop.utils.WifiDirectDiscoveryHelper
 import com.sameerasw.medrop.utils.QrCodeGenerator
 import com.sameerasw.medrop.viewmodels.MeDropViewModel
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
+
+private enum class TransferMethod {
+    NFC,
+    QR,
+    WIFI_DISCOVERY,
+    BLUETOOTH,
+    CABLE,
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MeDropBottomSheet(
     viewModel: MeDropViewModel,
-    initialProfileType: MeDropProfileType? = null,
+    initialMode: ShareModeType? = null,
+    hasLocalNetworkAccess: Boolean,
+    onRequestLocalNetworkAccess: () -> Unit,
+    onRequestBackgroundReceiveAccess: () -> Unit,
     onDismissRequest: () -> Unit,
 ) {
-    val settings by viewModel.meDropSettings
     val context = LocalContext.current
     val view = LocalView.current
-
-    LaunchedEffect(Unit) {
-        viewModel.loadMeDropSettings(context)
-    }
-
-    LaunchedEffect(initialProfileType) {
-        if (initialProfileType != null) {
-            viewModel.setMeDropActiveProfile(context, initialProfileType)
-        }
-    }
-
-    val safeSettings = settings ?: MeDropSettings()
-    val contact = safeSettings.contact
-    val activeProfileType = safeSettings.activeProfileType
-
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
 
-    var receivedContact by remember { mutableStateOf<com.sameerasw.medrop.utils.ReceivedContact?>(null) }
+    LaunchedEffect(Unit) {
+        viewModel.check(context)
+    }
 
-    DisposableEffect(activity, lifecycleOwner, safeSettings.enableReceiving) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.loadMeDropSettings(context)
-                if (activity != null && safeSettings.enableReceiving) {
-                    MeDropNfcManager.enableReaderMode(activity) { vcardStr ->
-                        val parsed = com.sameerasw.medrop.utils.VCardParser.parse(vcardStr)
-                        if (parsed != null) {
-                            val loc = IntArray(2)
-                            view.getLocationInWindow(loc)
-                            val cx = loc[0] + (view.width / 2f)
-                            val cy = loc[1] + (view.height / 2f)
-                            MainActivity.triggerLiquidRipple(cx, cy)
-                            HapticUtil.performHeavyHaptic(view)
-                            receivedContact = parsed
-                        }
-                    }
+    val settings by viewModel.shareSettings
+    val safeSettings = settings ?: EssentialShareSettings()
+    val currentSettings by rememberUpdatedState(safeSettings)
+    val isImportingFiles by viewModel.isImportingFiles
+    val hasFileImportError by viewModel.hasFileImportError
+    val activeFiles = safeSettings.activeSelectedFiles()
+
+    var sheetMode by remember(initialMode) {
+        mutableStateOf(
+            when (initialMode) {
+                ShareModeType.RECEIVE -> ShareModeType.RECEIVE
+                ShareModeType.SEND -> ShareModeType.SEND
+                else -> if (safeSettings.activeMode == ShareModeType.RECEIVE) ShareModeType.RECEIVE else ShareModeType.SEND
+            },
+        )
+    }
+
+    val isScanActive by MeDropHceService.isScanActive.collectAsState()
+    val serverUrl by EssentialShareServer.localBaseUrl.collectAsState()
+    val wifiDirectState by WifiDirectDiscoveryHelper.state.collectAsState()
+    val bluetoothState by BluetoothTransferManager.state.collectAsState()
+    val serverPort by EssentialShareServer.serverPort.collectAsState()
+    var sheetRippleTrigger by remember { mutableStateOf(0) }
+    var avatarCenterOffset by remember { mutableStateOf<Offset?>(null) }
+    var receivedBundle by remember { mutableStateOf<ReceivedTransferBundle?>(null) }
+    var transferMethod by remember(initialMode) { mutableStateOf(TransferMethod.WIFI_DISCOVERY) }
+    val isQrModeActive = transferMethod == TransferMethod.QR
+    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isEditingTitle by remember { mutableStateOf(false) }
+    var bluetoothActive by remember { mutableStateOf(false) }
+    var pendingWifiDirectPeer by remember { mutableStateOf<com.sameerasw.medrop.domain.model.DiscoveredPeer?>(null) }
+    var directTransferInProgress by remember { mutableStateOf(false) }
+    val sentToDirectPeerMessage = stringResource(
+        R.string.feat_share_sent_to_peer,
+        pendingWifiDirectPeer?.deviceName.orEmpty(),
+    )
+    var cableTransferUrl by remember { mutableStateOf<String?>(null) }
+    var showWifiPermissionRationale by remember { mutableStateOf(false) }
+    var showWifiPermissionSettings by remember { mutableStateOf(false) }
+    var pendingWifiPermissions by remember { mutableStateOf(emptyArray<String>()) }
+    var showBluetoothPermissionRationale by remember { mutableStateOf(false) }
+    var showBluetoothPermissionSettings by remember { mutableStateOf(false) }
+    var pendingBluetoothPermissions by remember { mutableStateOf(emptyArray<String>()) }
+
+    val discoverabilityLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {}
+    val bluetoothEnableLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        bluetoothActive = result.resultCode == Activity.RESULT_OK && BluetoothTransferManager.isBluetoothEnabled()
+    }
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        if (BluetoothTransferManager.hasRequiredPermissions(context)) {
+            if (BluetoothTransferManager.isBluetoothAvailable() && !BluetoothTransferManager.isBluetoothEnabled()) {
+                bluetoothEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            } else {
+                bluetoothActive = true
+            }
+        } else {
+            Toast.makeText(context, R.string.feat_share_bt_permission_required, Toast.LENGTH_LONG).show()
+        }
+    }
+    val wifiDirectPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        if (WifiDirectDiscoveryHelper.hasRequiredPermissions(context)) {
+            EssentialShareServer.ensureStarted(context)
+            WifiDirectDiscoveryHelper.start(
+                context,
+                safeSettings.deviceName,
+                EssentialShareServer.serverPort.value,
+                sheetMode.name,
+            )
+        } else {
+            Toast.makeText(context, R.string.feat_share_wifi_direct_permission_required, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun requestWifiDirectDiscovery() {
+        if (!hasLocalNetworkAccess) {
+            onRequestLocalNetworkAccess()
+            return
+        }
+        EssentialShareServer.ensureStarted(context)
+        if (!WifiDirectDiscoveryHelper.hasRequiredPermissions(context)) {
+            val missingPermissions = WifiDirectDiscoveryHelper.requiredPermissions().filter { permission ->
+                ContextCompat.checkSelfPermission(context, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            }.toTypedArray()
+            val previouslyRequested = context.getSharedPreferences("permission_requests", android.content.Context.MODE_PRIVATE)
+                .getBoolean("wifi_direct_nearby_requested", false)
+            when {
+                missingPermissions.any { activity?.shouldShowRequestPermissionRationale(it) == true } -> {
+                    pendingWifiPermissions = missingPermissions
+                    showWifiPermissionRationale = true
                 }
-            } else if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
-                if (activity != null) {
-                    MeDropNfcManager.disableReaderMode(activity)
-                    CoroutineScope(Dispatchers.IO).launch {
-                        MeDropNfcManager.stopBroadcast(activity)
-                    }
-                }
-                if (event == Lifecycle.Event.ON_STOP) {
-                    onDismissRequest()
+                previouslyRequested -> showWifiPermissionSettings = true
+                else -> {
+                    context.getSharedPreferences("permission_requests", android.content.Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("wifi_direct_nearby_requested", true)
+                        .apply()
+                    wifiDirectPermissionLauncher.launch(missingPermissions)
                 }
             }
+        } else {
+            WifiDirectDiscoveryHelper.start(context, safeSettings.deviceName, EssentialShareServer.serverPort.value, sheetMode.name)
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        if (activity != null) {
-            if (safeSettings.enableReceiving) {
-                MeDropNfcManager.enableReaderMode(activity) { vcardStr ->
-                    val parsed = com.sameerasw.medrop.utils.VCardParser.parse(vcardStr)
-                    if (parsed != null) {
-                        val loc = IntArray(2)
-                        view.getLocationInWindow(loc)
-                        val cx = loc[0] + (view.width / 2f)
-                        val cy = loc[1] + (view.height / 2f)
-                        MainActivity.triggerLiquidRipple(cx, cy)
-                        HapticUtil.performHeavyHaptic(view)
-                        receivedContact = parsed
+    }
+
+    fun requestBluetoothPermissions() {
+        val missingPermissions = BluetoothTransferManager.requiredPermissions().filter { permission ->
+            ContextCompat.checkSelfPermission(context, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.toTypedArray()
+        if (missingPermissions.isEmpty()) return
+        val preferences = context.getSharedPreferences("permission_requests", android.content.Context.MODE_PRIVATE)
+        val previouslyRequested = preferences.getBoolean("bluetooth_nearby_requested", false)
+        when {
+            missingPermissions.any { activity?.shouldShowRequestPermissionRationale(it) == true } -> {
+                pendingBluetoothPermissions = missingPermissions
+                showBluetoothPermissionRationale = true
+            }
+            previouslyRequested -> showBluetoothPermissionSettings = true
+            else -> {
+                preferences.edit().putBoolean("bluetooth_nearby_requested", true).apply()
+                bluetoothPermissionLauncher.launch(missingPermissions)
+            }
+        }
+    }
+
+    fun activateBluetooth() {
+        if (!BluetoothTransferManager.hasRequiredPermissions(context)) {
+            requestBluetoothPermissions()
+        } else if (!BluetoothTransferManager.isBluetoothAvailable()) {
+            bluetoothActive = false
+        } else if (!BluetoothTransferManager.isBluetoothEnabled()) {
+            bluetoothEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        } else {
+            bluetoothActive = true
+        }
+    }
+
+    fun makeBluetoothDiscoverable() {
+        if (!BluetoothTransferManager.hasRequiredPermissions(context)) {
+            requestBluetoothPermissions()
+        } else if (!BluetoothTransferManager.isBluetoothAvailable()) {
+            bluetoothActive = false
+        } else if (!BluetoothTransferManager.isBluetoothEnabled()) {
+            bluetoothEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        } else {
+            bluetoothActive = true
+            discoverabilityLauncher.launch(
+                Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).putExtra(
+                    BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION,
+                    300,
+                ),
+            )
+        }
+    }
+
+    DisposableEffect(transferMethod, bluetoothActive, safeSettings.enableReceiving) {
+        if (transferMethod == TransferMethod.BLUETOOTH && bluetoothActive) {
+            BluetoothTransferManager.start(context, safeSettings.enableReceiving)
+        }
+        onDispose { BluetoothTransferManager.stop() }
+    }
+
+    DisposableEffect(
+        transferMethod,
+        hasLocalNetworkAccess,
+        sheetMode,
+        safeSettings.deviceName,
+        safeSettings.enableReceiving,
+        serverPort,
+    ) {
+        if (transferMethod == TransferMethod.WIFI_DISCOVERY && hasLocalNetworkAccess &&
+            (sheetMode != ShareModeType.RECEIVE || safeSettings.enableReceiving) &&
+            WifiDirectDiscoveryHelper.hasRequiredPermissions(context) && serverPort > 0
+        ) {
+            WifiDirectDiscoveryHelper.start(context, safeSettings.deviceName, serverPort, sheetMode.name)
+        }
+        onDispose {
+            if (BackgroundReceiveService.isReceiveServiceActive() && safeSettings.enableReceiving &&
+                WifiDirectDiscoveryHelper.hasRequiredPermissions(context) && serverPort > 0
+            ) {
+                WifiDirectDiscoveryHelper.start(context, safeSettings.deviceName, serverPort, "RECEIVE")
+            } else {
+                WifiDirectDiscoveryHelper.stop()
+            }
+            pendingWifiDirectPeer = null
+            directTransferInProgress = false
+        }
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addFilesFromUris(context, uris)
+            sheetMode = ShareModeType.SEND
+        }
+    }
+
+    // Collect incoming transfers while sheet is visible
+    LaunchedEffect(Unit) {
+        EssentialShareServer.receivedTransfers.collect { bundle ->
+            if (currentSettings.showRipple) {
+                sheetRippleTrigger++
+                val center = avatarCenterOffset
+                val (cx, cy) = if (center != null) center.x to center.y else 500f to 500f
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    NfcRippleEffect.triggerOnView(view, cx, cy)
+                }
+                MainActivity.triggerLiquidRipple(cx, cy)
+            }
+            HapticUtil.performHeavyHaptic(view)
+            if (bundle.isAlreadySaved) {
+                viewModel.recordReceivedBundle(context, bundle)
+            }
+            receivedBundle = bundle
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        BluetoothTransferManager.incomingTransfers.collect { bundle ->
+            HapticUtil.performHeavyHaptic(view)
+            if (currentSettings.autoAcceptTransfers) {
+                scope.launch {
+                    try {
+                        val saved = EssentialShareServer.downloadBundleToDevice(context, bundle)
+                        if (saved.isAlreadySaved) viewModel.recordReceivedBundle(context, saved)
+                        receivedBundle = saved
+                    } catch (error: Exception) {
+                        if (error is CancellationException) throw error
+                        Log.e("MeDropBottomSheet", "Failed to save Bluetooth transfer", error)
+                        receivedBundle = bundle
                     }
                 }
             } else {
-                MeDropNfcManager.disableReaderMode(activity)
+                receivedBundle = bundle
             }
         }
+    }
 
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            if (activity != null) {
-                MeDropNfcManager.disableReaderMode(activity)
-                CoroutineScope(Dispatchers.IO).launch {
-                    MeDropNfcManager.stopBroadcast(activity)
+    LaunchedEffect(
+        wifiDirectState.isConnected,
+        wifiDirectState.connectedPeerAddress,
+        pendingWifiDirectPeer,
+        sheetMode,
+    ) {
+        val peer = pendingWifiDirectPeer
+            ?: wifiDirectState.connectedPeerAddress?.let { address ->
+                wifiDirectState.peers.firstOrNull { it.host.equals(address, ignoreCase = true) }
+            }
+            ?: return@LaunchedEffect
+        if (!wifiDirectState.isConnected || directTransferInProgress) return@LaunchedEffect
+        directTransferInProgress = true
+        val peerHost = wifiDirectState.groupOwnerHost
+        if (peerHost.isNullOrBlank()) {
+            Toast.makeText(context, R.string.feat_share_wifi_direct_group_owner, Toast.LENGTH_LONG).show()
+            WifiDirectDiscoveryHelper.disconnect()
+            pendingWifiDirectPeer = null
+            directTransferInProgress = false
+            return@LaunchedEffect
+        }
+        if (wifiDirectState.isGroupOwner) {
+            if (sheetMode == ShareModeType.SEND && pendingWifiDirectPeer != null) {
+                Toast.makeText(context, R.string.feat_share_wifi_direct_waiting_for_peer, Toast.LENGTH_LONG).show()
+            }
+            return@LaunchedEffect
+        }
+
+        if (sheetMode == ShareModeType.SEND) {
+            val sent = EssentialShareServer.sendFilesOverWifiDirect(
+                context = context,
+                peerHost = peerHost,
+                peerPort = peer.port,
+                senderName = safeSettings.deviceName,
+                files = activeFiles,
+            )
+            if (sent) {
+                activeFiles.forEach { viewModel.recordSentFile(context, it, peer.deviceName) }
+                Toast.makeText(context, sentToDirectPeerMessage, Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, R.string.feat_share_wifi_direct_peer_error, Toast.LENGTH_LONG).show()
+            }
+            WifiDirectDiscoveryHelper.disconnect()
+            pendingWifiDirectPeer = null
+            directTransferInProgress = false
+        } else {
+            val peerUrl = "http://$peerHost:${peer.port}"
+            val bundle = EssentialShareServer.fetchBundleFromUrl("$peerUrl/manifest.json", peerUrl)
+            if (bundle == null) {
+                Toast.makeText(context, R.string.feat_share_wifi_direct_peer_error, Toast.LENGTH_LONG).show()
+                WifiDirectDiscoveryHelper.disconnect()
+                pendingWifiDirectPeer = null
+                directTransferInProgress = false
+            } else if (safeSettings.autoAcceptTransfers) {
+                try {
+                    val saved = EssentialShareServer.downloadBundleToDevice(context, bundle)
+                    if (saved.isAlreadySaved) viewModel.recordReceivedBundle(context, saved)
+                    receivedBundle = saved
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    Log.e("MeDropBottomSheet", "Wi-Fi Direct receive failed", error)
+                    receivedBundle = bundle
                 }
+            } else {
+                receivedBundle = bundle
             }
         }
     }
-
-    LaunchedEffect(safeSettings, activity) {
-        if (contact != null && activity != null) {
-            MeDropNfcManager.startBroadcast(activity, safeSettings)
-        }
-    }
-
-    val isScanActive by MeDropHceService.isScanActive.collectAsState(initial = false)
-    var avatarCenterOffset by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
-    var sheetRippleTrigger by remember { mutableStateOf(0) }
 
     LaunchedEffect(isScanActive) {
         if (isScanActive && safeSettings.showRipple) {
@@ -221,46 +488,92 @@ fun MeDropBottomSheet(
                 view.getLocationInWindow(loc)
                 (loc[0] + (view.width / 2f)) to (loc[1] + (view.height / 3f))
             }
-            NfcRippleEffect.triggerOnView(view, cx, cy)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                NfcRippleEffect.triggerOnView(view, cx, cy)
+            }
             MainActivity.triggerLiquidRipple(cx, cy)
         }
     }
 
-    val hapticScanIntensity by animateFloatAsState(
-        targetValue = if (isScanActive) 1f else 0f,
-        animationSpec = tween(400, easing = LinearOutSlowInEasing),
-        label = "haptic_intensity"
-    )
-
-    LaunchedEffect(contact, isScanActive) {
-        if (contact != null) {
-            while (true) {
-                val intensity = hapticScanIntensity
-                val currentDelay = (500L - (400L * intensity)).toLong().coerceIn(100L, 500L)
-                if (intensity > 0.05f) {
-                    HapticUtil.performCustomHaptic(view, 0.4f + (0.6f * intensity))
-                } else {
-                    HapticUtil.performLightHaptic(view)
-                }
-                delay(currentDelay)
+    // Start NFC Broadcast + HTTP server when sheet opens
+    LaunchedEffect(sheetMode, safeSettings.enableReceiving, hasLocalNetworkAccess) {
+        if (sheetMode == ShareModeType.RECEIVE) {
+            if (safeSettings.enableReceiving && hasLocalNetworkAccess) {
+                BackgroundReceiveService.start(context)
+            } else if (!safeSettings.enableReceiving) {
+                BackgroundReceiveService.stop(context)
             }
         }
     }
 
-    val availableProfiles = remember(safeSettings) {
-        val list = mutableListOf(MeDropProfileType.CONTACT)
-        if (safeSettings.professionalProfile.enabled) {
-            list.add(MeDropProfileType.PROFESSIONAL)
-        }
-        if (safeSettings.customProfile.enabled) {
-            list.add(MeDropProfileType.CUSTOM)
-        }
-        list
-    }
+    val shouldListenForNfc = hasLocalNetworkAccess && safeSettings.enableReceiving &&
+        sheetMode == ShareModeType.SEND && activeFiles.isEmpty()
+    val shouldBroadcastNfc = hasLocalNetworkAccess && (
+        (sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty()) ||
+            (sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving)
+        )
 
-    var isQrModeActive by remember { mutableStateOf(false) }
-    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var isEditingName by remember { mutableStateOf(false) }
+    DisposableEffect(activity, lifecycleOwner, safeSettings, sheetMode, transferMethod, hasLocalNetworkAccess) {
+        val broadcastOwner = Any()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    val effectiveSettings = safeSettings.copy(activeMode = sheetMode)
+                    if (activity != null) {
+                        if (shouldBroadcastNfc) {
+                            MeDropNfcManager.startBroadcast(activity, effectiveSettings, broadcastOwner)
+                        }
+                        if (shouldListenForNfc) {
+                            MeDropNfcManager.enableReaderMode(activity) { bundle ->
+                                HapticUtil.performHeavyHaptic(view)
+                                receivedBundle = bundle
+                            }
+                        }
+                    } else if (shouldBroadcastNfc) {
+                        MeDropNfcManager.startBroadcast(context, effectiveSettings, broadcastOwner)
+                    }
+                }
+            } else if (event == Lifecycle.Event.ON_PAUSE) {
+                scope.launch {
+                    if (activity != null) {
+                        MeDropNfcManager.stopBroadcast(activity, broadcastOwner)
+                        MeDropNfcManager.disableReaderMode(activity)
+                    } else {
+                        MeDropNfcManager.stopBroadcast(context, broadcastOwner)
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        scope.launch {
+            val effectiveSettings = safeSettings.copy(activeMode = sheetMode)
+            if (activity != null) {
+                if (shouldBroadcastNfc) {
+                    MeDropNfcManager.startBroadcast(activity, effectiveSettings, broadcastOwner)
+                }
+                if (shouldListenForNfc) {
+                    MeDropNfcManager.enableReaderMode(activity) { bundle ->
+                        HapticUtil.performHeavyHaptic(view)
+                        receivedBundle = bundle
+                    }
+                }
+            } else if (shouldBroadcastNfc) {
+                MeDropNfcManager.startBroadcast(context, effectiveSettings, broadcastOwner)
+            }
+        }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            scope.launch {
+                if (activity != null) {
+                    MeDropNfcManager.stopBroadcast(activity, broadcastOwner)
+                    MeDropNfcManager.disableReaderMode(activity)
+                } else {
+                    MeDropNfcManager.stopBroadcast(context, broadcastOwner)
+                }
+            }
+        }
+    }
 
     val window = activity?.window
     val originalBrightness = remember(window) {
@@ -271,19 +584,14 @@ fun MeDropBottomSheet(
     val animatedBrightness by animateFloatAsState(
         targetValue = if (targetBrightness < 0f) 0.5f else targetBrightness,
         animationSpec = tween(400, easing = LinearOutSlowInEasing),
-        label = "screen_brightness"
+        label = "screen_brightness",
     )
 
     LaunchedEffect(isQrModeActive, animatedBrightness) {
         window?.let { win ->
             val lp = win.attributes
-            if (isQrModeActive) {
-                lp.screenBrightness = animatedBrightness
-                win.attributes = lp
-            } else {
-                lp.screenBrightness = originalBrightness
-                win.attributes = lp
-            }
+            lp.screenBrightness = if (isQrModeActive) animatedBrightness else originalBrightness
+            win.attributes = lp
         }
     }
 
@@ -297,23 +605,52 @@ fun MeDropBottomSheet(
         }
     }
 
-    LaunchedEffect(isQrModeActive, safeSettings, activeProfileType, contact) {
-        if (isQrModeActive && contact != null) {
+    LaunchedEffect(transferMethod, sheetMode, activeFiles, safeSettings.enableReceiving) {
+        if (transferMethod != TransferMethod.CABLE) {
+            cableTransferUrl = null
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            cableTransferUrl = withContext(Dispatchers.IO) {
+                when {
+                    sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving ->
+                        EssentialShareServer.getReceivePageUrl(preferUsb = true)
+                    sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty() ->
+                        EssentialShareServer.getDownloadPageUrl(preferUsb = true)
+                    else -> {
+                        EssentialShareServer.refreshLocalUrl(preferUsb = true)
+                        null
+                    }
+                }
+            }
+            delay(1500)
+        }
+    }
+
+    val transferUrl = remember(transferMethod, sheetMode, serverUrl, activeFiles, cableTransferUrl) {
+        when (transferMethod) {
+            TransferMethod.QR -> when {
+                sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving ->
+                    EssentialShareServer.getPageUrl(ShareModeType.RECEIVE)
+                sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty() ->
+                    EssentialShareServer.getPageUrl(ShareModeType.SEND)
+                else -> null
+            }
+            TransferMethod.CABLE -> cableTransferUrl
+            else -> null
+        }
+    }
+
+    LaunchedEffect(isQrModeActive, transferUrl, sheetMode, activeFiles) {
+        qrBitmap = null
+        if (isQrModeActive && !transferUrl.isNullOrBlank()) {
             withContext(Dispatchers.IO) {
-                val profile = safeSettings.getProfile(activeProfileType)
-                val vcardString = contact.toVCard(
-                    context = context,
-                    activeEntryIds = safeSettings.getEffectiveEntryIds(activeProfileType),
-                    customPhotoUri = null,
-                    customDisplayName = if (activeProfileType != MeDropProfileType.CONTACT) profile.customDisplayName else null,
-                    fieldOverrides = profile.customFieldOverrides
-                )
                 val generated = QrCodeGenerator.generateQrBitmap(
-                    content = vcardString,
+                    content = transferUrl,
                     size = 1000,
                     foregroundColor = AndroidColor.BLACK,
                     backgroundColor = AndroidColor.WHITE,
-                    logo = null
+                    logo = null,
                 )
                 withContext(Dispatchers.Main) {
                     qrBitmap = generated
@@ -322,802 +659,918 @@ fun MeDropBottomSheet(
         }
     }
 
-    MeDropBottomSheetContainer(
-        onDismissRequest = onDismissRequest,
-        rippleTrigger = sheetRippleTrigger,
-        rippleOrigin = avatarCenterOffset ?: androidx.compose.ui.geometry.Offset.Zero
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .systemBarsPadding(),
     ) {
+        if (showWifiPermissionRationale) {
+            AlertDialog(
+                onDismissRequest = { showWifiPermissionRationale = false },
+                title = { Text(stringResource(R.string.feat_share_wifi_direct_permission_required)) },
+                text = { Text(stringResource(R.string.feat_share_wifi_direct_permission_rationale)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showWifiPermissionRationale = false
+                            context.getSharedPreferences("permission_requests", android.content.Context.MODE_PRIVATE)
+                                .edit()
+                                .putBoolean("wifi_direct_nearby_requested", true)
+                                .apply()
+                            wifiDirectPermissionLauncher.launch(pendingWifiPermissions)
+                        },
+                    ) { Text(stringResource(R.string.feat_share_permission_continue)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showWifiPermissionRationale = false }) {
+                        Text(stringResource(R.string.feat_share_permission_cancel))
+                    }
+                },
+            )
+        }
+        if (showWifiPermissionSettings) {
+            AlertDialog(
+                onDismissRequest = { showWifiPermissionSettings = false },
+                title = { Text(stringResource(R.string.feat_share_wifi_direct_permission_required)) },
+                text = { Text(stringResource(R.string.feat_share_wifi_direct_open_settings)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showWifiPermissionSettings = false
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null),
+                                ),
+                            )
+                        },
+                    ) { Text(stringResource(R.string.feat_share_wifi_direct_open_app_settings)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showWifiPermissionSettings = false }) {
+                        Text(stringResource(R.string.feat_share_permission_cancel))
+                    }
+                },
+            )
+        }
+        if (showBluetoothPermissionRationale) {
+            AlertDialog(
+                onDismissRequest = { showBluetoothPermissionRationale = false },
+                title = { Text(stringResource(R.string.feat_share_bt_permission_required)) },
+                text = { Text(stringResource(R.string.feat_share_bt_permission_rationale)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showBluetoothPermissionRationale = false
+                            context.getSharedPreferences("permission_requests", android.content.Context.MODE_PRIVATE)
+                                .edit()
+                                .putBoolean("bluetooth_nearby_requested", true)
+                                .apply()
+                            bluetoothPermissionLauncher.launch(pendingBluetoothPermissions)
+                        },
+                    ) { Text(stringResource(R.string.feat_share_permission_continue)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showBluetoothPermissionRationale = false }) {
+                        Text(stringResource(R.string.feat_share_permission_cancel))
+                    }
+                },
+            )
+        }
+        if (showBluetoothPermissionSettings) {
+            AlertDialog(
+                onDismissRequest = { showBluetoothPermissionSettings = false },
+                title = { Text(stringResource(R.string.feat_share_bt_permission_required)) },
+                text = { Text(stringResource(R.string.feat_share_bt_open_settings)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showBluetoothPermissionSettings = false
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null),
+                                ),
+                            )
+                        },
+                    ) { Text(stringResource(R.string.feat_share_wifi_direct_open_app_settings)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showBluetoothPermissionSettings = false }) {
+                        Text(stringResource(R.string.feat_share_permission_cancel))
+                    }
+                },
+            )
+        }
         Column(
             modifier = Modifier
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 32.dp)
-                .verticalScroll(rememberScrollState()),
+                .fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (contact != null) {
-                val effectivePhoto = safeSettings.getEffectivePhotoUri(activeProfileType)
-
-                val targetPolygon = when (activeProfileType) {
-                    MeDropProfileType.CONTACT -> MaterialShapes.Cookie12Sided
-                    MeDropProfileType.PROFESSIONAL -> MaterialShapes.Pill
-                    MeDropProfileType.CUSTOM -> MaterialShapes.Cookie4Sided
-                }
-
-                val previousPolygon = remember { mutableStateOf(targetPolygon) }
-                val currentPolygon = remember { mutableStateOf(targetPolygon) }
-                val morphProgress = remember { Animatable(1f) }
-
-                LaunchedEffect(targetPolygon) {
-                    if (targetPolygon != currentPolygon.value) {
-                        previousPolygon.value = currentPolygon.value
-                        currentPolygon.value = targetPolygon
-                        morphProgress.snapTo(0f)
-                        morphProgress.animateTo(1f, animationSpec = tween(400, easing = LinearOutSlowInEasing))
-                    }
-                }
-
-                val morph = remember(previousPolygon.value, currentPolygon.value) {
-                    Morph(previousPolygon.value, currentPolygon.value)
-                }
-
-                val animatedShape = remember(morph, morphProgress.value) {
-                    object : Shape {
-                        override fun createOutline(
-                            size: Size,
-                            layoutDirection: LayoutDirection,
-                            density: Density
-                        ): Outline {
-                            val matrix = Matrix().apply {
-                                postScale(size.width, size.height)
-                            }
-                            val androidPath = morph.toPath(morphProgress.value)
-                            androidPath.transform(matrix)
-                            return Outline.Generic(androidPath.asComposePath())
-                        }
-                    }
-                }
-
-                val scanScale by animateFloatAsState(
-                    targetValue = if (isScanActive) 1.15f else 1f,
-                    animationSpec = androidx.compose.animation.core.spring(
-                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-                        stiffness = androidx.compose.animation.core.Spring.StiffnessLow
-                    ),
-                    label = "scan_scale"
-                )
-
-                val targetPhotoSize = if (isQrModeActive) 80.dp else (200.dp * scanScale)
-                val qrContainerSize by animateDpAsState(
-                    targetValue = if (isQrModeActive) 340.dp else targetPhotoSize,
-                    animationSpec = androidx.compose.animation.core.spring(
-                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-                        stiffness = androidx.compose.animation.core.Spring.StiffnessLow
-                    ),
-                    label = "qr_container_size"
-                )
-                val photoAvatarSize by animateDpAsState(
-                    targetValue = if (isQrModeActive) 80.dp else targetPhotoSize,
-                    animationSpec = androidx.compose.animation.core.spring(
-                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-                        stiffness = androidx.compose.animation.core.Spring.StiffnessLow
-                    ),
-                    label = "photo_avatar_size"
-                )
-                val qrAlpha by animateFloatAsState(
-                    targetValue = if (isQrModeActive) 1f else 0f,
-                    animationSpec = tween(350, easing = LinearOutSlowInEasing),
-                    label = "qr_alpha"
-                )
-
-                Box(
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
                     modifier = Modifier
-                        .padding(top = 12.dp)
-                        .size(qrContainerSize)
-                        .then(
-                            if (isQrModeActive) {
-                                Modifier
-                                    .clip(Shapes.large)
-                                    .background(MaterialTheme.colorScheme.surfaceBright)
-                                    .padding(12.dp)
-                            } else Modifier
-                        ),
-                    contentAlignment = Alignment.Center
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(start = 16.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (isQrModeActive) {
-                        val bmp = qrBitmap
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = stringResource(R.string.feat_medrop_action_qr),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(Shapes.medium)
-                                    .alpha(qrAlpha)
-                            )
-                        } else {
-                            LoadingIndicator()
+                    Text(
+                        text = stringResource(R.string.feat_share_scan_bluetooth),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Switch(
+                        checked = transferMethod == TransferMethod.BLUETOOTH && bluetoothActive,
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
+                                transferMethod = TransferMethod.BLUETOOTH
+                                activateBluetooth()
+                            } else {
+                                bluetoothActive = false
+                                if (transferMethod == TransferMethod.BLUETOOTH) {
+                                    transferMethod = TransferMethod.WIFI_DISCOVERY
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.feat_share_transfer_method),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val wifiSelected = transferMethod in setOf(TransferMethod.NFC, TransferMethod.QR, TransferMethod.WIFI_DISCOVERY)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            transferMethod = TransferMethod.WIFI_DISCOVERY
+                            requestWifiDirectDiscovery()
+                        },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        colors = if (wifiSelected) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                    ) { Text(stringResource(R.string.feat_share_method_wifi)) }
+                    Button(
+                        onClick = {
+                            transferMethod = TransferMethod.BLUETOOTH
+                            activateBluetooth()
+                        },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        colors = if (transferMethod == TransferMethod.BLUETOOTH) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                    ) { Text(stringResource(R.string.feat_share_method_bluetooth)) }
+                    Button(
+                        onClick = {
+                            transferMethod = TransferMethod.CABLE
+                            onRequestLocalNetworkAccess()
+                        },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        colors = if (transferMethod == TransferMethod.CABLE) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                    ) { Text(stringResource(R.string.feat_share_method_cable)) }
+                }
+
+                if (wifiSelected) {
+                    Text(
+                        text = stringResource(R.string.feat_share_searching_nearby_devices_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (transferMethod == TransferMethod.BLUETOOTH) {
+                    val bluetoothStatusText = when {
+                        !BluetoothTransferManager.isBluetoothAvailable() -> R.string.feat_share_bt_unsupported
+                        !BluetoothTransferManager.hasRequiredPermissions(context) -> R.string.feat_share_bt_permission_required
+                        !BluetoothTransferManager.isBluetoothEnabled() -> R.string.feat_share_bt_off
+                        else -> when (bluetoothState.message) {
+                            BluetoothTransferManager.Message.SEARCHING -> R.string.feat_share_bt_searching
+                            BluetoothTransferManager.Message.SENDING -> R.string.feat_share_bt_sending
+                            BluetoothTransferManager.Message.SENT -> R.string.feat_share_bt_sent
+                            BluetoothTransferManager.Message.RECEIVED -> R.string.feat_share_bt_received
+                            BluetoothTransferManager.Message.FAILED -> R.string.feat_share_bt_failed
+                            else -> 0
                         }
                     }
-
-                    Box(
-                        modifier = Modifier
-                            .size(photoAvatarSize)
-                            .onGloballyPositioned { coordinates ->
-                                val pos = coordinates.positionInWindow()
-                                val size = coordinates.size
-                                avatarCenterOffset = androidx.compose.ui.geometry.Offset(
-                                    x = pos.x + (size.width / 2f),
-                                    y = pos.y + (size.height / 2f)
-                                )
-                            }
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onLongPress = {
-                                        HapticUtil.performHeavyHaptic(view)
-                                        sheetRippleTrigger++
-                                        val center = avatarCenterOffset
-                                        val (cx, cy) = if (center != null) {
-                                            center.x to center.y
-                                        } else {
-                                            val loc = IntArray(2)
-                                            view.getLocationInWindow(loc)
-                                            (loc[0] + (view.width / 2f)) to (loc[1] + (view.height / 3f))
-                                        }
-                                        NfcRippleEffect.triggerOnView(view, cx, cy)
-                                        MainActivity.triggerLiquidRipple(cx, cy)
-                                    }
-                                )
-                            }
-                            .then(
-                                if (isQrModeActive) {
-                                    Modifier
-                                        .background(Color.White, CircleShape)
-                                        .padding(4.dp)
-                                } else Modifier
-                            ),
-                        contentAlignment = Alignment.Center
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (!effectivePhoto.isNullOrBlank()) {
-                            AsyncImage(
-                                model = effectivePhoto,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(animatedShape)
+                        if (sheetMode == ShareModeType.RECEIVE && !safeSettings.enableReceiving) {
+                            Text(stringResource(R.string.feat_share_receiving_paused_desc), color = MaterialTheme.colorScheme.error)
+                        }
+                        if (sheetMode == ShareModeType.SEND && activeFiles.isEmpty()) {
+                            Text(stringResource(R.string.feat_share_bt_select_files), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (bluetoothStatusText != 0) {
+                            Text(
+                                text = stringResource(bluetoothStatusText),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (bluetoothState.message == BluetoothTransferManager.Message.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                        if (sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving) {
+                            Button(onClick = { makeBluetoothDiscoverable() }, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.feat_share_bt_make_visible))
+                            }
+                        }
+                        if (bluetoothState.peers.isEmpty()) {
+                            RoundedCardContainer(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (bluetoothState.isDiscovering) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                    }
+                                    Text(
+                                        text = stringResource(
+                                            if (bluetoothState.isDiscovering) R.string.feat_share_bt_searching else R.string.feat_share_bt_empty,
+                                        ),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(animatedShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = contact.displayName.take(1).uppercase(),
-                                    style = if (isQrModeActive) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displayLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    fontWeight = FontWeight.Bold
-                                )
+                            bluetoothState.peers.forEach { peer ->
+                                RoundedCardContainer(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(
+                                                enabled = sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty() && !bluetoothState.isTransferring,
+                                            ) {
+                                                scope.launch {
+                                                    try {
+                                                        BluetoothTransferManager.sendFiles(
+                                                            context = context,
+                                                            peer = peer,
+                                                            senderName = safeSettings.deviceName,
+                                                            files = activeFiles,
+                                                        )
+                                                        activeFiles.forEach { viewModel.recordSentFile(context, it, peer.displayName) }
+                                                        Toast.makeText(context, R.string.feat_share_bt_sent, Toast.LENGTH_SHORT).show()
+                                                    } catch (error: Exception) {
+                                                        if (error is CancellationException) throw error
+                                                        Log.e("MeDropBottomSheet", "Bluetooth send failed", error)
+                                                        Toast.makeText(context, R.string.feat_share_bt_failed, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.rounded_devices_24),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text(
+                                            text = peer.displayName,
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        if (sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty()) {
+                                            Text(stringResource(R.string.feat_share_bt_send_to_peer, peer.displayName), style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp)
-                ) {
-                    val displayName = safeSettings.getEffectiveDisplayName(activeProfileType)
+                if (transferMethod == TransferMethod.QR && transferUrl.isNullOrBlank()) {
+                    val qrMessage = when {
+                        sheetMode == ShareModeType.RECEIVE && !safeSettings.enableReceiving -> R.string.feat_share_receiving_paused_desc
+                        sheetMode == ShareModeType.SEND && activeFiles.isEmpty() -> R.string.feat_share_qr_select_files
+                        else -> R.string.feat_share_connect_wifi_desc
+                    }
+                    Text(
+                        text = stringResource(qrMessage),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                HapticUtil.performVirtualKeyHaptic(view)
-                                isEditingName = true
-                            }
-                            .padding(vertical = 4.dp, horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
+                if (transferMethod == TransferMethod.CABLE) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = displayName,
-                            modifier = Modifier.basicMarquee(),
-                            style = MaterialTheme.typography.headlineLarge.copy(
-                                fontFamily = FontFamily(
-                                    Font(
-                                        R.font.google_sans_flex,
-                                        variationSettings = FontVariation.Settings(
-                                            FontVariation.width(150f),
-                                            FontVariation.weight(FontWeight.Normal.weight),
-                                            FontVariation.Setting("ROND", 100f),
+                            text = stringResource(R.string.feat_share_cable_instructions),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (transferUrl != null) {
+                            Text(stringResource(R.string.feat_share_cable_url_label), style = MaterialTheme.typography.labelLarge)
+                            RoundedCardContainer(modifier = Modifier.fillMaxWidth()) {
+                                SelectionContainer {
+                                    Text(
+                                        text = transferUrl,
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        } else {
+                            val cableMessage = when {
+                                sheetMode == ShareModeType.RECEIVE && !safeSettings.enableReceiving -> R.string.feat_share_receiving_paused_desc
+                                sheetMode == ShareModeType.SEND && activeFiles.isEmpty() -> R.string.feat_share_cable_select_files
+                                else -> R.string.feat_share_cable_waiting
+                            }
+                            Text(stringResource(cableMessage), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    cableTransferUrl = withContext(Dispatchers.IO) {
+                                        when {
+                                            sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving -> EssentialShareServer.getReceivePageUrl(preferUsb = true)
+                                            sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty() -> EssentialShareServer.getDownloadPageUrl(preferUsb = true)
+                                            else -> {
+                                                EssentialShareServer.refreshLocalUrl(preferUsb = true)
+                                                null
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.filledTonalButtonColors(),
+                        ) { Text(stringResource(R.string.feat_share_cable_refresh)) }
+                    }
+                }
+
+                if (isImportingFiles) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(
+                        text = stringResource(R.string.feat_share_importing_files),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (hasFileImportError) {
+                    Text(
+                        text = stringResource(R.string.feat_share_import_failed),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                val hasContent = sheetMode == ShareModeType.RECEIVE ||
+                    activeFiles.isNotEmpty() ||
+                    transferMethod == TransferMethod.WIFI_DISCOVERY ||
+                    transferMethod == TransferMethod.QR
+
+                if (hasContent) {
+                    if (isQrModeActive) {
+                        val bitmap = qrBitmap
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = stringResource(R.string.feat_medrop_action_qr),
+                                modifier = Modifier
+                                    .size(220.dp)
+                                    .background(Color.White)
+                                    .padding(8.dp),
+                                contentScale = ContentScale.Fit,
+                            )
+                        } else if (transferUrl.isNullOrBlank()) {
+                            Text(
+                                text = stringResource(R.string.feat_share_no_wifi),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        } else {
+                            LoadingIndicator(modifier = Modifier.size(40.dp))
+                        }
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
+                    ) {
+                        val headline = if (sheetMode == ShareModeType.RECEIVE) {
+                            stringResource(
+                                if (safeSettings.enableReceiving) {
+                                    R.string.feat_share_ready_to_receive
+                                } else {
+                                    R.string.feat_share_receiving_paused
+                                },
+                            )
+                        } else {
+                            safeSettings.effectiveBundleTitle(
+                                fallbackEmpty = stringResource(R.string.feat_share_no_files),
+                                multipleFormat = stringResource(R.string.feat_share_multiple_files_title),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = sheetMode == ShareModeType.SEND) {
+                                    HapticUtil.performVirtualKeyHaptic(view)
+                                    isEditingTitle = true
+                                }
+                                .padding(vertical = 4.dp, horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = headline,
+                                modifier = Modifier.basicMarquee(),
+                                style = MaterialTheme.typography.headlineLarge.copy(
+                                    fontFamily = FontFamily(
+                                        Font(
+                                            R.font.google_sans_flex,
+                                            variationSettings = FontVariation.Settings(
+                                                FontVariation.width(150f),
+                                                FontVariation.weight(FontWeight.Normal.weight),
+                                                FontVariation.Setting("ROND", 100f),
+                                            ),
                                         ),
                                     ),
                                 ),
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            textAlign = TextAlign.Center
-                        )
-                    }
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
 
-                    val showNickname = safeSettings.isEntrySelected(activeProfileType, "nickname") && !contact.nickname.isNullOrBlank()
-                    val showPronouns = safeSettings.isEntrySelected(activeProfileType, "pronouns") && !contact.pronouns.isNullOrBlank()
-                    if (showNickname || showPronouns) {
-                        val nickPart = if (showNickname) "\"${contact.nickname}\"" else null
-                        val pronounPart = if (showPronouns) "(${contact.pronouns})" else null
-                        val subName = listOfNotNull(nickPart, pronounPart).joinToString(" ")
+                        val subText = if (sheetMode == ShareModeType.RECEIVE) {
+                            stringResource(
+                                if (safeSettings.enableReceiving) {
+                                    R.string.feat_share_receive_ready_desc
+                                } else {
+                                    R.string.feat_share_receiving_paused_desc
+                                },
+                            )
+                        } else {
+                            stringResource(
+                                R.string.feat_share_files_summary,
+                                activeFiles.size,
+                                FileShareUtils.formatFileSize(safeSettings.totalSelectedSize()),
+                            )
+                        }
+
                         Text(
-                            text = subName,
+                            text = subText,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.basicMarquee()
+                            modifier = Modifier.basicMarquee(),
                         )
                     }
-                }
 
-                if (isEditingName) {
-                    EditFieldBottomSheet(
-                        title = stringResource(R.string.feat_medrop_edit_name_title),
-                        initialValue = safeSettings.getProfile(activeProfileType).customDisplayName ?: contact.displayName,
-                        defaultValue = contact.displayName,
-                        iconRes = R.drawable.rounded_contacts_product_24,
-                        inputType = FieldInputType.PERSON_NAME,
-                        onSave = { newName ->
-                            viewModel.updateMeDropProfileDisplayName(context, activeProfileType, newName)
-                        },
-                        onResetToDefault = {
-                            viewModel.updateMeDropProfileDisplayName(context, activeProfileType, null)
-                        },
-                        onDismissRequest = { isEditingName = false }
-                    )
-                }
-
-                if (availableProfiles.size > 1) {
-                    RoundedCardContainer {
-                        SegmentedPicker(
-                            items = availableProfiles,
-                            selectedItem = if (availableProfiles.contains(activeProfileType)) activeProfileType else MeDropProfileType.CONTACT,
-                            onItemSelected = { selectedType ->
-                                viewModel.setMeDropActiveProfile(context, selectedType)
-                            },
-                            labelProvider = { type ->
-                                when (type) {
-                                    MeDropProfileType.CONTACT -> context.getString(R.string.feat_medrop_profile_contact)
-                                    MeDropProfileType.PROFESSIONAL -> context.getString(R.string.feat_medrop_profile_professional)
-                                    MeDropProfileType.CUSTOM -> context.getString(R.string.feat_medrop_profile_custom)
-                                }
-                            },
-                            iconProvider = { type ->
-                                val iconRes = when (type) {
-                                    MeDropProfileType.CONTACT -> R.drawable.medrop_logo
-                                    MeDropProfileType.PROFESSIONAL -> R.drawable.rounded_work_24
-                                    MeDropProfileType.CUSTOM -> R.drawable.rounded_id_card_24
-                                }
-                                Icon(
-                                    painter = painterResource(iconRes),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                    if (isEditingTitle) {
+                        val defaultTitle = if (activeFiles.size == 1) activeFiles.first().name else ""
+                        EditFieldBottomSheet(
+                            title = stringResource(R.string.feat_share_rename_bundle),
+                            initialValue = safeSettings.customBundleTitle ?: defaultTitle,
+                            defaultValue = defaultTitle.ifBlank { null },
+                            iconRes = R.drawable.rounded_edit_24,
+                            inputType = FieldInputType.TEXT,
+                            onSave = { viewModel.setCustomBundleTitle(context, it) },
+                            onResetToDefault = { viewModel.setCustomBundleTitle(context, null) },
+                            onDismissRequest = { isEditingTitle = false },
                         )
                     }
-                }
 
-                RoundedCardContainer {
                     Column(
                         modifier = Modifier
-                            .background(MaterialTheme.colorScheme.surfaceBright)
-                            .padding(16.dp)
                             .fillMaxWidth()
+                            .padding(vertical = 4.dp)
                             .animateContentSize(animationSpec = tween(300, easing = LinearOutSlowInEasing)),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        val effOrg = safeSettings.getEffectiveFieldValue(activeProfileType, "organization", contact.organization)
-                        val effDept = safeSettings.getEffectiveFieldValue(activeProfileType, "department", contact.department)
-                        val effTitle = safeSettings.getEffectiveFieldValue(activeProfileType, "jobTitle", contact.jobTitle)
-                        val effRole = safeSettings.getEffectiveFieldValue(activeProfileType, "role", contact.role)
-
-                        val showOrg = safeSettings.isEntrySelected(activeProfileType, "organization") && !effOrg.isNullOrBlank()
-                        val showDept = safeSettings.isEntrySelected(activeProfileType, "department") && !effDept.isNullOrBlank()
-                        val showTitle = safeSettings.isEntrySelected(activeProfileType, "jobTitle") && !effTitle.isNullOrBlank()
-                        val showRole = safeSettings.isEntrySelected(activeProfileType, "role") && !effRole.isNullOrBlank()
-                        if (showOrg || showDept || showTitle || showRole) {
-                            val roleOrTitle = listOfNotNull(
-                                if (showTitle) effTitle else null,
-                                if (showRole) effRole else null
-                            ).filter { it.isNotBlank() }.joinToString(", ")
-                            val orgOrDept = listOfNotNull(
-                                if (showOrg) effOrg else null,
-                                if (showDept) effDept else null
-                            ).filter { it.isNotBlank() }.joinToString(" - ")
-                            val orgText = listOfNotNull(
-                                roleOrTitle.ifBlank { null },
-                                orgOrDept.ifBlank { null }
-                            ).joinToString(" • ")
-                            if (orgText.isNotBlank()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (sheetMode == ShareModeType.SEND) {
+                            activeFiles.forEach { file ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Icon(
-                                        painter = painterResource(R.drawable.rounded_work_24),
+                                        painter = painterResource(FileShareUtils.iconForMimeType(file.mimeType, file.name)),
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = file.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = orgText,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = FileShareUtils.formatFileSize(file.sizeBytes),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val effBirthday = safeSettings.getEffectiveFieldValue(activeProfileType, "birthday", contact.birthday)
-                            if (safeSettings.isEntrySelected(activeProfileType, "birthday") && !effBirthday.isNullOrBlank()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.rounded_calendar_today_24),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = effBirthday,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            val phones = contact.getSafePhones().ifEmpty { listOf("") }
-                            phones.forEachIndexed { i, phone ->
-                                val effPhone = safeSettings.getEffectiveFieldValue(activeProfileType, "phone_$i", phone)
-                                if (safeSettings.isEntrySelected(activeProfileType, "phone_$i") && !effPhone.isNullOrBlank()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.rounded_call_log_24),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = effPhone,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            val emails = contact.getSafeEmails().ifEmpty { listOf("") }
-                            emails.forEachIndexed { i, email ->
-                                val effEmail = safeSettings.getEffectiveFieldValue(activeProfileType, "email_$i", email)
-                                if (safeSettings.isEntrySelected(activeProfileType, "email_$i") && !effEmail.isNullOrBlank()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.rounded_mail_24),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = effEmail,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            val addrs = contact.getSafeAddresses().ifEmpty { listOf("") }
-                            addrs.forEachIndexed { i, addr ->
-                                val effAddr = safeSettings.getEffectiveFieldValue(activeProfileType, "address_$i", addr)
-                                if (safeSettings.isEntrySelected(activeProfileType, "address_$i") && !effAddr.isNullOrBlank()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.rounded_location_on_24),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = effAddr.replace("\n", ", "),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            val urls = contact.getSafeUrls().ifEmpty { listOf("") }
-                            urls.forEachIndexed { i, url ->
-                                val effUrl = safeSettings.getEffectiveFieldValue(activeProfileType, "url_$i", url)
-                                if (safeSettings.isEntrySelected(activeProfileType, "url_$i") && !effUrl.isNullOrBlank()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.rounded_globe_24),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = effUrl,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            val effNote = safeSettings.getEffectiveFieldValue(activeProfileType, "note", contact.note)
-                            if (safeSettings.isEntrySelected(activeProfileType, "note") && !effNote.isNullOrBlank()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.rounded_info_24),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = effNote,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                AnimatedVisibility(visible = activeProfileType == MeDropProfileType.CUSTOM) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = stringResource(R.string.feat_medrop_share_fields_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(start = 8.dp, top = 8.dp)
-                        )
-                        RoundedCardContainer {
-                            if (!contact.nickname.isNullOrBlank()) {
-                                val id = "nickname"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_app_registration_24,
-                                    title = contact.nickname,
-                                    subtitle = stringResource(R.string.feat_medrop_field_nickname),
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
+                            if (isQrModeActive && !transferUrl.isNullOrBlank()) {
+                                Text(
+                                    text = transferUrl,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth().basicMarquee(),
                                 )
                             }
-                            if (!contact.pronouns.isNullOrBlank()) {
-                                val id = "pronouns"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_heart_smile_24,
-                                    title = contact.pronouns,
-                                    subtitle = stringResource(R.string.feat_medrop_field_pronouns),
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
+                        } else {
+                            if (isQrModeActive && !transferUrl.isNullOrBlank()) {
+                                Text(
+                                    text = transferUrl,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.fillMaxWidth().basicMarquee(),
                                 )
                             }
-                            if (!contact.birthday.isNullOrBlank()) {
-                                val id = "birthday"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_calendar_today_24,
-                                    title = contact.birthday,
-                                    subtitle = stringResource(R.string.feat_medrop_field_birthday),
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
-                                )
-                            }
-                            contact.getSafePhones().forEachIndexed { i, phone ->
-                                val id = "phone_$i"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_call_log_24,
-                                    title = phone,
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
-                                )
-                            }
-                            contact.getSafeEmails().forEachIndexed { i, email ->
-                                val id = "email_$i"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_mail_24,
-                                    title = email,
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
-                                )
-                            }
-                            if (!contact.organization.isNullOrBlank()) {
-                                val id = "organization"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_work_24,
-                                    title = contact.organization,
-                                    subtitle = stringResource(R.string.feat_medrop_field_organization),
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
-                                )
-                            }
-                            if (!contact.department.isNullOrBlank()) {
-                                val id = "department"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_work_24,
-                                    title = contact.department,
-                                    subtitle = stringResource(R.string.feat_medrop_field_department),
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
-                                )
-                            }
-                            if (!contact.jobTitle.isNullOrBlank()) {
-                                val id = "jobTitle"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_work_24,
-                                    title = contact.jobTitle,
-                                    subtitle = stringResource(R.string.feat_medrop_field_job_title),
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
-                                )
-                            }
-                            if (!contact.role.isNullOrBlank()) {
-                                val id = "role"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_work_24,
-                                    title = contact.role,
-                                    subtitle = stringResource(R.string.feat_medrop_field_role),
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
-                                )
-                            }
-                            contact.getSafeAddresses().forEachIndexed { i, addr ->
-                                val id = "address_$i"
-                                val addrType = contact.getSafeAddressTypes().getOrNull(i)
-                                val tag = if (addrType == 2) stringResource(R.string.feat_medrop_address_work) else stringResource(R.string.feat_medrop_address_home)
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_location_on_24,
-                                    title = addr.replace("\n", ", "),
-                                    subtitle = tag,
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
-                                )
-                            }
-                            contact.getSafeUrls().forEachIndexed { i, url ->
-                                val id = "url_$i"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_globe_24,
-                                    title = url,
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
-                                )
-                            }
-                            if (!contact.note.isNullOrBlank()) {
-                                val id = "note"
-                                IconToggleItem(
-                                    iconRes = R.drawable.rounded_info_24,
-                                    title = contact.note,
-                                    isChecked = safeSettings.isEntrySelected(MeDropProfileType.CUSTOM, id),
-                                    onCheckedChange = {
-                                        viewModel.toggleMeDropProfileEntry(context, MeDropProfileType.CUSTOM, id, it)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                NfcBroadcastIndicator(isScanActive = isScanActive)
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
-                ) {
-                    val shapesLeading = ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    val shapesMiddle = ButtonGroupDefaults.connectedMiddleButtonShapes()
-                    val shapesTrailing = ButtonGroupDefaults.connectedTrailingButtonShapes()
-
-                    Button(
-                        onClick = {
-                            HapticUtil.performVirtualKeyHaptic(view)
-                            val profile = safeSettings.getProfile(activeProfileType)
-                            val vcardString = contact.toVCard(
-                                context = context,
-                                activeEntryIds = safeSettings.getEffectiveEntryIds(activeProfileType),
-                                customPhotoUri = safeSettings.getEffectivePhotoUri(activeProfileType),
-                                customDisplayName = if (activeProfileType != MeDropProfileType.CONTACT) profile.customDisplayName else null,
-                                fieldOverrides = profile.customFieldOverrides
+                            Text(
+                                text = stringResource(R.string.feat_share_save_location_value),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            try {
-                                val cleanName = contact.displayName.replace(Regex("[^a-zA-Z0-9.-]"), "_").ifBlank { "contact" }
-                                val vcardFile = File(context.cacheDir, "$cleanName.vcf").apply {
-                                    writeText(vcardString)
-                                }
-                                val contentUri = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    vcardFile
+                        }
+                    }
+                    if (transferMethod == TransferMethod.WIFI_DISCOVERY && sheetMode != ShareModeType.HISTORY) {
+                        val compatiblePeers = wifiDirectState.peers.filter { peer ->
+                            if (sheetMode == ShareModeType.SEND) peer.mode.equals("RECEIVE", ignoreCase = true)
+                            else peer.mode.equals("SEND", ignoreCase = true)
+                        }
+                        val canStartTransfer = sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving ||
+                            sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty()
+                        val peerFailedMessage = stringResource(R.string.feat_share_wifi_direct_peer_error)
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (sheetMode == ShareModeType.RECEIVE) R.string.feat_share_nearby_senders
+                                    else R.string.feat_share_nearby_devices,
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                            if (!canStartTransfer) {
+                                Text(
+                                    text = stringResource(
+                                        if (sheetMode == ShareModeType.RECEIVE) R.string.feat_share_receiving_paused_desc
+                                        else R.string.feat_share_bt_select_files,
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/x-vcard"
-                                    putExtra(Intent.EXTRA_STREAM, contentUri)
-                                    putExtra(Intent.EXTRA_SUBJECT, contact.displayName)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                val shareIntent = Intent.createChooser(sendIntent, context.getString(R.string.feat_medrop_action_share))
-                                context.startActivity(shareIntent)
-                            } catch (_: Exception) {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/x-vcard"
-                                    putExtra(Intent.EXTRA_TEXT, vcardString)
-                                    putExtra(Intent.EXTRA_SUBJECT, contact.displayName)
-                                }
-                                val shareIntent = Intent.createChooser(sendIntent, context.getString(R.string.feat_medrop_action_share))
-                                context.startActivity(shareIntent)
                             }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        shape = shapesLeading.shape,
-                        colors = ButtonDefaults.filledTonalButtonColors()
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.rounded_share_24),
-                            contentDescription = stringResource(R.string.feat_medrop_action_share),
-                            modifier = Modifier.size(20.dp)
+                            if (compatiblePeers.isEmpty()) {
+                                RoundedCardContainer(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    containerColor = MaterialTheme.colorScheme.surfaceBright,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (wifiDirectState.isDiscovering || wifiDirectState.isConnecting) {
+                                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                                Spacer(modifier = Modifier.width(14.dp))
+                                            }
+                                            val statusRes = when (wifiDirectState.message) {
+                                                WifiDirectDiscoveryHelper.Message.PERMISSION_REQUIRED -> R.string.feat_share_wifi_direct_permission_required
+                                                WifiDirectDiscoveryHelper.Message.WIFI_OFF -> R.string.feat_share_wifi_direct_turn_on_wifi
+                                                WifiDirectDiscoveryHelper.Message.FAILED -> R.string.feat_share_wifi_direct_scan_failed
+                                                WifiDirectDiscoveryHelper.Message.CONNECTING -> R.string.feat_share_wifi_direct_connecting
+                                                else -> R.string.feat_share_searching_nearby_devices
+                                            }
+                                            Text(
+                                                text = stringResource(statusRes),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                        Text(
+                                            text = stringResource(R.string.feat_share_searching_nearby_devices_desc),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Button(
+                                            onClick = { requestWifiDirectDiscovery() },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            colors = ButtonDefaults.filledTonalButtonColors(),
+                                        ) {
+                                            Text(stringResource(R.string.feat_share_wifi_direct_scan))
+                                        }
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    compatiblePeers.forEach { peer ->
+                                        val canTransfer = canStartTransfer && !wifiDirectState.isConnecting && !wifiDirectState.isConnected
+                                        Column(
+                                            modifier = Modifier
+                                                .width(124.dp)
+                                                .clip(RoundedCornerShape(20.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceBright)
+                                                .clickable(enabled = canTransfer) {
+                                                    pendingWifiDirectPeer = peer
+                                                    directTransferInProgress = false
+                                                    if (!WifiDirectDiscoveryHelper.connect(context, peer)) {
+                                                        pendingWifiDirectPeer = null
+                                                        Toast.makeText(context, peerFailedMessage, Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 14.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.size(56.dp).clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (wifiDirectState.isConnecting && pendingWifiDirectPeer?.host == peer.host) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                                } else {
+                                                    Text(
+                                                        text = peer.deviceName.take(1).uppercase(),
+                                                        style = MaterialTheme.typography.headlineMedium,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = peer.deviceName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = stringResource(
+                                                    if (sheetMode == ShareModeType.RECEIVE) R.string.feat_share_tab_receive
+                                                    else R.string.feat_share_tab_send,
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (shouldBroadcastNfc || shouldListenForNfc) {
+                        NfcBroadcastIndicator(
+                            isScanActive = isScanActive,
+                            isReceiveMode = sheetMode == ShareModeType.RECEIVE,
+                            isReceivePaused = sheetMode == ShareModeType.RECEIVE && !safeSettings.enableReceiving,
                         )
                     }
 
-                    Button(
-                        onClick = {
-                            HapticUtil.performVirtualKeyHaptic(view)
-                            isQrModeActive = !isQrModeActive
-                        },
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        shape = shapesMiddle.shape,
-                        colors = if (isQrModeActive) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                     ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.rounded_qr_code_24),
-                            contentDescription = stringResource(R.string.feat_medrop_action_qr),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                        val shapesLeading = ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        val shapesMiddle = ButtonGroupDefaults.connectedMiddleButtonShapes()
+                        val shapesTrailing = ButtonGroupDefaults.connectedTrailingButtonShapes()
 
-                    Button(
-                        onClick = {
-                            HapticUtil.performVirtualKeyHaptic(view)
-                            onDismissRequest()
-                            val intent = Intent(context, MainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        shape = shapesTrailing.shape,
-                        colors = ButtonDefaults.filledTonalButtonColors()
+                        Button(
+                            onClick = {
+                                HapticUtil.performVirtualKeyHaptic(view)
+                                filePickerLauncher.launch(arrayOf("*/*"))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = shapesLeading.shape,
+                            colors = ButtonDefaults.filledTonalButtonColors(),
+                        ) {
+                            Icon(
+                                painter = painterResource(
+                                    id = R.drawable.rounded_add_24,
+                                ),
+                                contentDescription = stringResource(R.string.feat_share_select_files),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                HapticUtil.performVirtualKeyHaptic(view)
+                                transferMethod = if (isQrModeActive) TransferMethod.WIFI_DISCOVERY else TransferMethod.QR
+                                if (!isQrModeActive) onRequestBackgroundReceiveAccess()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = shapesMiddle.shape,
+                            colors = if (isQrModeActive) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.rounded_qr_code_24),
+                                contentDescription = stringResource(R.string.feat_medrop_action_qr),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                HapticUtil.performVirtualKeyHaptic(view)
+                                onDismissRequest()
+                                val intent = Intent(context, MainActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = shapesTrailing.shape,
+                            colors = ButtonDefaults.filledTonalButtonColors(),
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.rounded_settings_24),
+                                contentDescription = stringResource(R.string.app_name),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(vertical = 24.dp),
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.rounded_settings_24),
-                            contentDescription = stringResource(R.string.feat_medrop_title),
-                            modifier = Modifier.size(20.dp)
+                            painter = painterResource(R.drawable.rounded_upload_24),
+                            contentDescription = null,
+                            modifier = Modifier.size(64.dp),
+                            tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
                         )
-                    }
-                }
-            } else {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(vertical = 32.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.rounded_contacts_product_24),
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = stringResource(R.string.feat_medrop_no_contact),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = stringResource(R.string.feat_medrop_no_contact_desc),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = {
-                            HapticUtil.performVirtualKeyHaptic(view)
-                            onDismissRequest()
-                            val intent = Intent(context, MainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = stringResource(R.string.feat_share_no_files),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = stringResource(R.string.feat_share_no_files_desc),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(
+                                onClick = {
+                                    HapticUtil.performVirtualKeyHaptic(view)
+                                    filePickerLauncher.launch(arrayOf("*/*"))
+                                },
+                                shape = Shapes.medium,
+                            ) {
+                                Text(text = stringResource(R.string.feat_share_select_files))
                             }
-                            context.startActivity(intent)
-                        },
-                        shape = Shapes.medium
-                    ) {
-                        Text(text = stringResource(R.string.feat_medrop_set_up))
+                            Button(
+                                onClick = {
+                                    HapticUtil.performVirtualKeyHaptic(view)
+                                    sheetMode = ShareModeType.RECEIVE
+                                },
+                                colors = ButtonDefaults.filledTonalButtonColors(),
+                                shape = Shapes.medium,
+                            ) {
+                                Text(text = stringResource(R.string.feat_share_tab_receive))
+                            }
+                        }
                     }
                 }
             }
+        val sendTabLabel = stringResource(R.string.feat_share_tab_send)
+        val receiveTabLabel = stringResource(R.string.feat_share_tab_receive)
+        val historyTabLabel = stringResource(R.string.feat_share_tab_history)
+
+        SegmentedPicker(
+            items = listOf(ShareModeType.SEND, ShareModeType.RECEIVE),
+            selectedItem = sheetMode,
+            onItemSelected = { selected ->
+                sheetMode = selected
+            },
+            labelProvider = { mode ->
+                when (mode) {
+                    ShareModeType.SEND -> sendTabLabel
+                    ShareModeType.RECEIVE -> receiveTabLabel
+                    ShareModeType.HISTORY -> historyTabLabel
+                }
+            },
+            iconProvider = { mode ->
+                val iconRes = when (mode) {
+                    ShareModeType.SEND -> R.drawable.rounded_upload_24
+                    ShareModeType.RECEIVE -> R.drawable.rounded_download_24
+                    ShareModeType.HISTORY -> R.drawable.rounded_history_24
+                }
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        )
         }
     }
 
-    receivedContact?.let { contact ->
+    receivedBundle?.let { bundle ->
         ReceivedContactBottomSheet(
-            contact = contact,
-            onDismissRequest = { receivedContact = null }
+            bundle = bundle,
+            onSaved = { saved ->
+                viewModel.recordReceivedBundle(context, saved)
+            },
+            onDismissRequest = { receivedBundle = null },
         )
     }
 }
 
 @Composable
-private fun NfcBroadcastIndicator(isScanActive: Boolean = false) {
+private fun NfcBroadcastIndicator(
+    isScanActive: Boolean = false,
+    isReceiveMode: Boolean = false,
+    isReceivePaused: Boolean = false,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .animateContentSize()
+            .animateContentSize(),
     ) {
         Icon(
-            painter = painterResource(id = R.drawable.rounded_contactless_24),
+            painter = painterResource(
+                id = if (isReceiveMode) R.drawable.rounded_wifi_24 else R.drawable.rounded_contactless_24,
+            ),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(20.dp),
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-            text = if (isScanActive) {
-                stringResource(R.string.feat_medrop_scanning)
-            } else {
-                stringResource(R.string.feat_medrop_hold_near)
+            text = when {
+                isScanActive -> stringResource(R.string.feat_medrop_scanning)
+                isReceivePaused -> stringResource(R.string.feat_share_receiving_paused)
+                isReceiveMode -> stringResource(R.string.feat_share_scan_to_upload)
+                else -> stringResource(R.string.feat_medrop_hold_near)
             },
             style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary
+            color = MaterialTheme.colorScheme.primary,
         )
     }
 }

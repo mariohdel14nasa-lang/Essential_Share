@@ -45,7 +45,7 @@ fun HelpAndGuidesContent() {
         listOf(
             InstructionSection(
                 title = stringResource(R.string.help_section_setup_title),
-                iconRes = R.drawable.rounded_contacts_product_24,
+                iconRes = R.drawable.rounded_upload_24,
                 description = stringResource(R.string.help_section_setup_desc),
             ),
             InstructionSection(
@@ -60,7 +60,7 @@ fun HelpAndGuidesContent() {
             ),
             InstructionSection(
                 title = stringResource(R.string.help_section_profiles_title),
-                iconRes = R.drawable.rounded_id_card_24,
+                iconRes = R.drawable.rounded_download_24,
                 description = stringResource(R.string.help_section_profiles_desc),
             ),
         )
@@ -93,7 +93,6 @@ fun ExpandableGuideSection(section: InstructionSection) {
             ),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            // Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -127,15 +126,12 @@ fun ExpandableGuideSection(section: InstructionSection) {
                         if (expanded) {
                             stringResource(R.string.action_collapse)
                         } else {
-                            stringResource(
-                                R.string.action_expand,
-                            )
+                            stringResource(R.string.action_expand)
                         },
                     modifier = Modifier.rotate(rotation),
                 )
             }
 
-            // Content
             AnimatedVisibility(visible = expanded) {
                 Column(
                     modifier =

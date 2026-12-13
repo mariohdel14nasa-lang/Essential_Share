@@ -1,14 +1,12 @@
 package com.sameerasw.medrop.ui.sheets
 
-import android.content.Context
-import androidx.compose.animation.AnimatedVisibility
+import android.os.Build
+import android.util.Log
+import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
@@ -27,24 +25,25 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -54,21 +53,33 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sameerasw.medrop.R
+import com.sameerasw.medrop.domain.model.ReceivedTransferBundle
+import com.sameerasw.medrop.services.EssentialShareServer
 import com.sameerasw.medrop.ui.core.cards.IconToggleItem
 import com.sameerasw.medrop.ui.core.containers.RoundedCardContainer
 import com.sameerasw.medrop.ui.core.sheets.MeDropBottomSheetContainer
+import com.sameerasw.medrop.ui.effects.NfcRippleEffect
+import com.sameerasw.medrop.utils.FileShareUtils
 import com.sameerasw.medrop.utils.HapticUtil
-import com.sameerasw.medrop.utils.ReceivedContact
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ReceivedContactBottomSheet(
-    contact: ReceivedContact,
+    bundle: ReceivedTransferBundle,
+    onSaved: (ReceivedTransferBundle) -> Unit = {},
     onDismissRequest: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val photoBitmap = contact.getPhotoBitmap()
+    val scope = rememberCoroutineScope()
+
+    var currentBundle by remember(bundle) { mutableStateOf(bundle) }
+    var isDownloading by remember { mutableStateOf(false) }
+    var downloadFailed by remember(bundle) { mutableStateOf(false) }
+    var downloadProgressText by remember { mutableStateOf<String?>(null) }
 
     val avatarScale = remember { Animatable(0.4f) }
     val contentAlpha = remember { Animatable(0f) }
@@ -78,13 +89,13 @@ fun ReceivedContactBottomSheet(
     LaunchedEffect(Unit) {
         avatarScale.animateTo(
             targetValue = 1f,
-            animationSpec = tween(500, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f))
+            animationSpec = tween(500, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)),
         )
         contentAlpha.animateTo(
             targetValue = 1f,
-            animationSpec = tween(400, easing = FastOutSlowInEasing)
+            animationSpec = tween(400, easing = FastOutSlowInEasing),
         )
-        kotlinx.coroutines.delay(100)
+        delay(100)
         sheetRippleTrigger++
         val center = avatarCenterOffset
         val cx: Float
@@ -98,13 +109,15 @@ fun ReceivedContactBottomSheet(
             cx = loc[0] + (view.width / 2f)
             cy = loc[1] + (view.height / 3f)
         }
-        com.sameerasw.medrop.ui.effects.NfcRippleEffect.triggerOnView(view, cx, cy)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            NfcRippleEffect.triggerOnView(view, cx, cy)
+        }
     }
 
     MeDropBottomSheetContainer(
         onDismissRequest = onDismissRequest,
         rippleTrigger = sheetRippleTrigger,
-        rippleOrigin = avatarCenterOffset ?: Offset.Zero
+        rippleOrigin = avatarCenterOffset ?: Offset.Zero,
     ) {
         Column(
             modifier = Modifier
@@ -112,137 +125,151 @@ fun ReceivedContactBottomSheet(
                 .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Avatar & Name Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .scale(avatarScale.value),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val firstFile = currentBundle.files.firstOrNull()
+                val heroIcon = if (firstFile != null && currentBundle.files.size == 1) {
+                    FileShareUtils.iconForMimeType(firstFile.mimeType, firstFile.name)
+                } else {
+                    R.drawable.rounded_download_24
+                }
+
                 Box(
                     modifier = Modifier
-                        .size(96.dp)
-                        .onGloballyPositioned { coordinates ->
-                            val pos = coordinates.positionInWindow()
-                            val size = coordinates.size
-                            avatarCenterOffset = androidx.compose.ui.geometry.Offset(
-                                x = pos.x + (size.width / 2f),
-                                y = pos.y + (size.height / 2f)
+                        .size(116.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .onGloballyPositioned { coords ->
+                            val pos = coords.positionInWindow()
+                            avatarCenterOffset = Offset(
+                                pos.x + (coords.size.width / 2f),
+                                pos.y + (coords.size.height / 2f),
                             )
                         },
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.Center,
                 ) {
-                    if (photoBitmap != null) {
-                        Image(
-                            bitmap = photoBitmap.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(96.dp)
-                                .clip(CircleShape)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(96.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = contact.displayName.take(1).uppercase(),
-                                style = MaterialTheme.typography.displaySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
+                    Icon(
+                        painter = painterResource(heroIcon),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(52.dp),
+                    )
                 }
 
                 Text(
-                    text = contact.displayName,
+                    text = currentBundle.primaryTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
 
-                val subInfo = listOfNotNull(
-                    contact.jobTitle,
-                    contact.department,
-                    contact.organization
-                ).filter { it.isNotBlank() }.joinToString(" • ")
+                val subInfo = listOf(
+                    stringResource(R.string.feat_share_received_prefix, currentBundle.senderName),
+                    FileShareUtils.formatFileSize(currentBundle.totalSizeBytes),
+                ).joinToString(" • ")
 
-                if (subInfo.isNotBlank()) {
-                    Text(
-                        text = subInfo,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        modifier = Modifier.basicMarquee()
-                    )
-                }
+                Text(
+                    text = subInfo,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier.basicMarquee(),
+                )
             }
 
-            val infoFields = mutableListOf<Triple<Int, String, String>>()
-
-            if (!contact.nickname.isNullOrBlank()) {
-                infoFields.add(Triple(R.drawable.rounded_person_24, stringResource(R.string.feat_medrop_field_nickname), contact.nickname))
-            }
-            if (!contact.pronouns.isNullOrBlank()) {
-                infoFields.add(Triple(R.drawable.rounded_person_24, stringResource(R.string.feat_medrop_field_pronouns), contact.pronouns))
-            }
-            if (!contact.role.isNullOrBlank()) {
-                infoFields.add(Triple(R.drawable.rounded_id_card_24, stringResource(R.string.feat_medrop_field_role), contact.role))
-            }
-            if (!contact.birthday.isNullOrBlank()) {
-                infoFields.add(Triple(R.drawable.rounded_calendar_today_24, stringResource(R.string.feat_medrop_field_birthday), contact.birthday))
-            }
-            contact.phones.forEach {
-                infoFields.add(Triple(R.drawable.rounded_call_log_24, stringResource(R.string.feat_medrop_field_phone), it))
-            }
-            contact.emails.forEach {
-                infoFields.add(Triple(R.drawable.rounded_mail_24, stringResource(R.string.feat_medrop_field_email), it))
-            }
-            contact.addresses.forEach {
-                infoFields.add(Triple(R.drawable.rounded_location_on_24, stringResource(R.string.feat_medrop_field_address), it))
-            }
-            contact.urls.forEach {
-                infoFields.add(Triple(R.drawable.rounded_globe_24, stringResource(R.string.feat_medrop_field_url), it))
-            }
-            if (!contact.note.isNullOrBlank()) {
-                infoFields.add(Triple(R.drawable.rounded_edit_24, stringResource(R.string.feat_medrop_field_note), contact.note))
-            }
-
-            if (infoFields.isNotEmpty()) {
+            if (currentBundle.files.isNotEmpty()) {
                 RoundedCardContainer {
-                    infoFields.forEach { item ->
+                    currentBundle.files.forEach { file ->
+                        val sizeText = FileShareUtils.formatFileSize(file.sizeBytes)
                         IconToggleItem(
-                            iconRes = item.first,
-                            title = item.third,
-                            description = item.second,
+                            iconRes = FileShareUtils.iconForMimeType(file.mimeType, file.name),
+                            title = file.name,
+                            description = if (!file.savedUriString.isNullOrBlank()) {
+                                "$sizeText • ${stringResource(R.string.feat_share_saved_badge)}"
+                            } else {
+                                "$sizeText • ${file.mimeType}"
+                            },
                             showToggle = false,
                             onClick = {
                                 HapticUtil.performUIHaptic(view)
-                            }
+                                file.savedUriString?.let { uri ->
+                                    FileShareUtils.openFileUri(context, uri, file.mimeType)
+                                }
+                            },
                         )
                     }
                 }
             }
 
+            val filesSavedToast = stringResource(R.string.feat_share_files_saved_toast)
+            val downloadFailedToast = stringResource(R.string.feat_share_download_failed)
+            if (downloadFailed) {
+                Text(
+                    text = downloadFailedToast,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
             Button(
+                enabled = !isDownloading,
                 onClick = {
+                    if (isDownloading) return@Button
                     HapticUtil.performHeavyHaptic(view)
-                    contact.saveToSystemContacts(context)
-                    onDismissRequest()
+
+                    if (currentBundle.isAlreadySaved) {
+                        val firstSaved = currentBundle.files.firstOrNull { !it.savedUriString.isNullOrBlank() }
+                        if (firstSaved?.savedUriString != null) {
+                            FileShareUtils.openFileUri(context, firstSaved.savedUriString, firstSaved.mimeType)
+                        }
+                        onDismissRequest()
+                    } else {
+                        downloadFailed = false
+                        isDownloading = true
+                        scope.launch {
+                            try {
+                                val saved = EssentialShareServer.downloadBundleToDevice(
+                                    context = context,
+                                    bundle = currentBundle,
+                                    onProgress = { done, total ->
+                                        downloadProgressText = "$done / $total"
+                                    },
+                                )
+                                currentBundle = saved
+                                if (saved.isAlreadySaved) {
+                                    onSaved(saved)
+                                    Toast.makeText(
+                                        context,
+                                        filesSavedToast,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    downloadFailed = true
+                                }
+                            } catch (error: Exception) {
+                                if (error is CancellationException) throw error
+                                Log.e("ReceivedContactBottomSheet", "Failed to save received transfer", error)
+                                downloadFailed = true
+                            } finally {
+                                isDownloading = false
+                                downloadProgressText = null
+                            }
+                        }
+                    }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -250,24 +277,49 @@ fun ReceivedContactBottomSheet(
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.Center,
                 ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.rounded_person_24),
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = stringResource(R.string.feat_medrop_save_contact),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (isDownloading) {
+                        LoadingIndicator(
+                            modifier = Modifier.size(22.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = downloadProgressText?.let {
+                                stringResource(R.string.feat_share_downloading_progress, it)
+                            } ?: stringResource(R.string.feat_share_downloading),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(
+                                id = if (currentBundle.isAlreadySaved) {
+                                    R.drawable.rounded_folder_24
+                                } else {
+                                    R.drawable.rounded_download_24
+                                },
+                            ),
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = if (currentBundle.isAlreadySaved) {
+                                stringResource(R.string.feat_share_open_file)
+                            } else {
+                                stringResource(R.string.feat_share_save_to_downloads)
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
 
