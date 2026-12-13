@@ -1,5 +1,7 @@
 package com.sameerasw.medrop.ui.features
 
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
 import android.graphics.Matrix
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
@@ -46,6 +48,10 @@ import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.Switch
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -88,7 +94,6 @@ import com.sameerasw.medrop.domain.model.ShareModeType
 import com.sameerasw.medrop.domain.model.TransferDirection
 import com.sameerasw.medrop.services.EssentialShareServer
 import com.sameerasw.medrop.ui.components.buttons.ListExpandToggleButton
-import com.sameerasw.medrop.ui.core.cards.FeatureCard
 import com.sameerasw.medrop.ui.core.cards.IconToggleItem
 import com.sameerasw.medrop.ui.core.containers.RoundedCardContainer
 import com.sameerasw.medrop.ui.core.menus.SegmentedDropdownMenu
@@ -96,6 +101,7 @@ import com.sameerasw.medrop.ui.core.menus.SegmentedDropdownMenuItem
 import com.sameerasw.medrop.ui.core.sheets.EditFieldBottomSheet
 import com.sameerasw.medrop.ui.core.sheets.FieldInputType
 import com.sameerasw.medrop.ui.effects.NfcRippleEffect
+import com.sameerasw.medrop.utils.BluetoothTransferManager
 import com.sameerasw.medrop.utils.FileShareUtils
 import com.sameerasw.medrop.utils.HapticUtil
 import com.sameerasw.medrop.utils.NsdDiscoveryHelper
@@ -297,13 +303,9 @@ fun MeDropHeaderUI(
                 ) {
                     Icon(
                         painter = painterResource(
-                            if (activeMode == ShareModeType.SEND && activeFiles.isEmpty()) {
-                                R.drawable.rounded_add_24
-                            } else {
-                                R.drawable.rounded_edit_24
-                            },
+                            R.drawable.rounded_edit_24,
                         ),
-                        contentDescription = stringResource(R.string.feat_share_select_files),
+                        contentDescription = stringResource(R.string.feat_share_more_actions),
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -321,7 +323,7 @@ fun MeDropHeaderUI(
                         },
                         leadingIcon = {
                             Icon(
-                                painter = painterResource(R.drawable.rounded_add_24),
+                                painter = painterResource(R.drawable.rounded_folder_24),
                                 contentDescription = null,
                             )
                         },
@@ -450,13 +452,6 @@ fun MeDropHeaderUI(
                                 modifier = Modifier.basicMarquee(),
                             )
                         }
-                    } else {
-                        FeatureCard(
-                            title = stringResource(R.string.feat_share_select_files),
-                            description = stringResource(R.string.feat_share_no_files_desc),
-                            iconRes = R.drawable.rounded_add_24,
-                            onClick = onPickFilesClick,
-                        )
                     }
                 }
 
@@ -627,6 +622,8 @@ private fun SendTabContent(
     val hasFileImportError by viewModel.hasFileImportError
     val files = safeSettings.selectedFiles
     val activeFiles = safeSettings.activeSelectedFiles()
+    val activeLinks = safeSettings.activeSelectedLinks()
+    var shareText by remember { mutableStateOf("") }
     val peers by NsdDiscoveryHelper.peers.collectAsState()
     val serverUrl by EssentialShareServer.localBaseUrl.collectAsState()
     val receivePeers = remember(peers) { peers.filter { it.mode == "RECEIVE" || it.mode == "SEND" } }
@@ -634,7 +631,7 @@ private fun SendTabContent(
     var isManageMode by remember { mutableStateOf(false) }
     var showSendQr by remember { mutableStateOf(false) }
     var sendQrBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    val downloadUrl = if (activeFiles.isNotEmpty() && !serverUrl.isNullOrBlank()) {
+    val downloadUrl = if ((activeFiles.isNotEmpty() || activeLinks.isNotEmpty()) && !serverUrl.isNullOrBlank()) {
         EssentialShareServer.getPageUrl(ShareModeType.SEND)
     } else {
         null
@@ -677,47 +674,126 @@ private fun SendTabContent(
             )
         }
 
-        if (files.isNotEmpty()) {
-            if (activeFiles.isNotEmpty()) {
-                Button(
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.feat_share_add_link_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextField(
+                    value = shareText,
+                    onValueChange = { shareText = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.feat_share_link_placeholder)) },
+                )
+                TextButton(
                     onClick = {
-                        HapticUtil.performVirtualKeyHaptic(view)
-                        if (downloadUrl.isNullOrBlank()) {
-                            showSendQr = true
-                            onRequestLocalNetworkAccess()
-                        } else {
-                            showSendQr = !showSendQr
+                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                            as? android.content.ClipboardManager
+                        val pasted = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                        if (!pasted.isNullOrBlank()) {
+                            val count = viewModel.addLinksFromText(context, pasted)
+                            if (count > 0) shareText = ""
+                            Toast.makeText(
+                                context,
+                                if (count > 0) R.string.feat_share_link_added else R.string.feat_share_link_not_found,
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(painterResource(R.drawable.rounded_qr_code_24), null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.feat_share_show_qr))
-                }
+                ) { Text(stringResource(R.string.feat_share_paste_link)) }
+            }
+            Button(
+                onClick = {
+                    if (viewModel.addLink(context, shareText)) {
+                        shareText = ""
+                    } else {
+                        Toast.makeText(context, R.string.feat_share_invalid_link, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = shareText.isNotBlank(),
+            ) {
+                Text(stringResource(R.string.feat_share_share_text))
+            }
+        }
 
-                if (showSendQr) {
-                    sendQrBitmap?.let { bitmap ->
-                        Image(
-                            bitmap = bitmap.asImageBitmap(),
-                            contentDescription = stringResource(R.string.feat_share_show_qr),
-                            modifier = Modifier.size(220.dp).align(Alignment.CenterHorizontally)
-                                .background(androidx.compose.ui.graphics.Color.White).padding(8.dp),
-                            contentScale = ContentScale.Fit,
-                        )
-                    }
-                    if (!downloadUrl.isNullOrBlank()) {
-                        Text(
-                            downloadUrl,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().basicMarquee(),
-                        )
-                    }
+        if (activeLinks.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.feat_share_shared_links),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+            RoundedCardContainer {
+                activeLinks.forEach { link ->
+                    IconToggleItem(
+                        iconRes = R.drawable.rounded_share_24,
+                        title = link,
+                        showToggle = false,
+                        trailingIcon = {
+                            IconButton(onClick = { viewModel.removeLink(context, link) }) {
+                                Icon(
+                                    painter = painterResource(R.drawable.rounded_remove_24),
+                                    contentDescription = stringResource(R.string.feat_share_remove_link),
+                                )
+                            }
+                        },
+                    )
                 }
             }
+        }
 
+        if (activeFiles.isNotEmpty() || activeLinks.isNotEmpty()) {
+            Button(
+                onClick = {
+                    HapticUtil.performVirtualKeyHaptic(view)
+                    if (downloadUrl.isNullOrBlank()) {
+                        showSendQr = true
+                        onRequestLocalNetworkAccess()
+                    } else {
+                        showSendQr = !showSendQr
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(painterResource(R.drawable.rounded_qr_code_24), null)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.feat_share_show_qr))
+            }
+
+            if (showSendQr) {
+                sendQrBitmap?.let { bitmap ->
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = stringResource(R.string.feat_share_show_qr),
+                        modifier = Modifier.size(220.dp).align(Alignment.CenterHorizontally)
+                            .background(androidx.compose.ui.graphics.Color.White).padding(8.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+                if (!downloadUrl.isNullOrBlank()) {
+                    Text(
+                        downloadUrl,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().basicMarquee(),
+                    )
+                }
+            }
+        }
+
+        if (files.isNotEmpty()) {
             Text(
                 text = stringResource(R.string.feat_share_section_queue),
                 style = MaterialTheme.typography.labelLarge,
@@ -799,14 +875,14 @@ private fun SendTabContent(
 
                     RoundedCardContainer {
                         IconToggleItem(
-                            iconRes = R.drawable.rounded_add_24,
+                            iconRes = R.drawable.rounded_folder_24,
                             title = stringResource(R.string.feat_share_add_files),
                             subtitle = stringResource(R.string.feat_share_add_files_desc),
                             showToggle = false,
                             onClick = onPickFilesClick,
                         )
                         IconToggleItem(
-                            iconRes = R.drawable.rounded_add_photo_alternate_24,
+                            iconRes = R.drawable.rounded_folder_24,
                             title = stringResource(R.string.feat_share_pick_media),
                             subtitle = stringResource(R.string.feat_share_pick_media_desc),
                             showToggle = false,
@@ -848,14 +924,14 @@ private fun SendTabContent(
 
             RoundedCardContainer {
                 IconToggleItem(
-                    iconRes = R.drawable.rounded_add_24,
+                    iconRes = R.drawable.rounded_folder_24,
                     title = stringResource(R.string.feat_share_add_files),
                     subtitle = stringResource(R.string.feat_share_add_files_desc),
                     showToggle = false,
                     onClick = onPickFilesClick,
                 )
                 IconToggleItem(
-                    iconRes = R.drawable.rounded_add_photo_alternate_24,
+                    iconRes = R.drawable.rounded_folder_24,
                     title = stringResource(R.string.feat_share_pick_media),
                     subtitle = stringResource(R.string.feat_share_pick_media_desc),
                     showToggle = false,
@@ -912,7 +988,7 @@ private fun SendTabContent(
                         trailingIcon = {
                             Icon(
                                 painter = painterResource(
-                                    if (activeFiles.isNotEmpty()) R.drawable.rounded_upload_24 else R.drawable.rounded_add_24,
+                                    if (activeFiles.isNotEmpty()) R.drawable.rounded_upload_24 else R.drawable.rounded_folder_24,
                                 ),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
@@ -941,6 +1017,35 @@ private fun ReceiveTabContent(
     val scope = rememberCoroutineScope()
     val settings by viewModel.shareSettings
     val safeSettings = settings ?: EssentialShareSettings()
+    val bluetoothState by BluetoothTransferManager.state.collectAsState()
+    val isBluetoothScanning = bluetoothState.isDiscovering ||
+        bluetoothState.message == BluetoothTransferManager.Message.SEARCHING ||
+        bluetoothState.message == BluetoothTransferManager.Message.READY
+    val bluetoothEnableLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        if (BluetoothTransferManager.isBluetoothEnabled() &&
+            BluetoothTransferManager.hasRequiredPermissions(context)
+        ) {
+            BluetoothTransferManager.start(context, safeSettings.enableReceiving)
+        }
+    }
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        when {
+            !BluetoothTransferManager.hasRequiredPermissions(context) -> {
+                Toast.makeText(context, R.string.feat_share_bt_permission_required, Toast.LENGTH_LONG).show()
+            }
+            !BluetoothTransferManager.isBluetoothAvailable() -> {
+                Toast.makeText(context, R.string.feat_share_bt_unsupported, Toast.LENGTH_SHORT).show()
+            }
+            !BluetoothTransferManager.isBluetoothEnabled() -> {
+                bluetoothEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            }
+            else -> BluetoothTransferManager.start(context, safeSettings.enableReceiving)
+        }
+    }
     val serverUrl by EssentialShareServer.localBaseUrl.collectAsState()
     val peers by NsdDiscoveryHelper.peers.collectAsState()
     val sendingPeers = remember(peers) { peers.filter { it.mode == "SEND" && it.fileCount > 0 } }
@@ -953,6 +1058,23 @@ private fun ReceiveTabContent(
     var isEditingDeviceName by remember { mutableStateOf(false) }
     var showReceiveQr by remember { mutableStateOf(false) }
     var receiveQrBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+
+    fun setBluetoothScanning(enabled: Boolean) {
+        HapticUtil.performVirtualKeyHaptic(view)
+        if (!enabled) {
+            BluetoothTransferManager.stop()
+            return
+        }
+        if (!BluetoothTransferManager.isBluetoothAvailable()) {
+            Toast.makeText(context, R.string.feat_share_bt_unsupported, Toast.LENGTH_SHORT).show()
+        } else if (!BluetoothTransferManager.hasRequiredPermissions(context)) {
+            bluetoothPermissionLauncher.launch(BluetoothTransferManager.requiredPermissions())
+        } else if (!BluetoothTransferManager.isBluetoothEnabled()) {
+            bluetoothEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        } else if (!BluetoothTransferManager.start(context, safeSettings.enableReceiving)) {
+            Toast.makeText(context, R.string.feat_share_bt_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     LaunchedEffect(showReceiveQr, receiveUrl) {
         receiveQrBitmap = null
@@ -975,13 +1097,21 @@ private fun ReceiveTabContent(
     ) {
         Row(
             modifier = Modifier.align(Alignment.CenterHorizontally).clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .clickable { isEditingDeviceName = true }.padding(horizontal = 18.dp, vertical = 12.dp),
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(painterResource(R.drawable.rounded_devices_24), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-            Spacer(Modifier.width(12.dp))
-            Text(safeSettings.deviceName, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = stringResource(R.string.feat_share_bluetooth_scanning),
+                style = MaterialTheme.typography.titleMedium.copy(fontFamily = XmindVariable),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+            Switch(
+                checked = isBluetoothScanning,
+                onCheckedChange = ::setBluetoothScanning,
+            )
         }
 
         RoundedCardContainer {

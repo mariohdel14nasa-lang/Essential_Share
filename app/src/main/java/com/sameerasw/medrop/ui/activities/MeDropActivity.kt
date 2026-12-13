@@ -111,6 +111,9 @@ class MeDropActivity : ComponentActivity() {
                         if (streamUris.isNotEmpty()) {
                             mainViewModel.addFilesFromUris(context, streamUris, replaceExisting = true)
                         }
+                        incomingIntent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { mainViewModel.addLinksFromText(context, it) }
                     }
                 }
                 if (initialMode != null) {

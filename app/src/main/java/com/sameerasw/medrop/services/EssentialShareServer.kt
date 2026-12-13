@@ -56,6 +56,9 @@ object EssentialShareServer {
     private var currentFiles: List<SharedFileItem> = emptyList()
 
     @Volatile
+    private var currentLinks: List<String> = emptyList()
+
+    @Volatile
     private var currentDeviceName: String = android.os.Build.MODEL ?: "Android"
 
     @Volatile
@@ -142,12 +145,14 @@ object EssentialShareServer {
     fun updateSharedState(
         context: Context,
         files: List<SharedFileItem>,
+        links: List<String> = emptyList(),
         deviceName: String,
         allowReceiving: Boolean,
         startServer: Boolean = true,
     ) {
         appContext = context.applicationContext
         currentFiles = files.filter { it.isSelected }
+        currentLinks = links.filter(::isWebLink).distinct()
         currentDeviceName = deviceName.ifBlank { android.os.Build.MODEL ?: "Android" }
         receivingEnabled = allowReceiving
         if (startServer) ensureStarted(context)
@@ -185,7 +190,8 @@ object EssentialShareServer {
     fun buildTransferPayload(): NfcTransferPayload? {
         val base = refreshLocalUrl() ?: return null
         val files = currentFiles
-        if (files.isEmpty()) return null
+        val links = currentLinks
+        if (files.isEmpty() && links.isEmpty()) return null
         return NfcTransferPayload(
             transferId = currentToken,
             senderName = currentDeviceName,
@@ -198,7 +204,13 @@ object EssentialShareServer {
                     mimeType = item.mimeType,
                 )
             },
+            links = links,
         )
+    }
+
+    private fun isWebLink(value: String): Boolean {
+        val uri = runCatching { Uri.parse(value) }.getOrNull() ?: return false
+        return uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank()
     }
 
     private fun handleClient(socket: Socket) {
@@ -313,7 +325,7 @@ object EssentialShareServer {
         }
 
         // Serve clean Essential Share download HTML page
-        val html = buildDownloadHtml(files)
+        val html = buildDownloadHtml(files, currentLinks)
         sendTextResponse(output, 200, "OK", "text/html; charset=utf-8", html)
     }
 
@@ -983,17 +995,50 @@ object EssentialShareServer {
         output.flush()
     }
 
-    private fun buildDownloadHtml(files: List<SharedFileItem>): String {
+    private fun buildDownloadHtml(files: List<SharedFileItem>, links: List<String>): String {
         val safeDeviceName = escapeHtml(currentDeviceName)
         val totalSize = escapeHtml(FileShareUtils.formatFileSize(files.sumOf { it.sizeBytes }))
         val fileCount = files.size
-        val countLabel = if (fileCount == 1) "1 file" else "$fileCount files"
-        val rows = if (files.isEmpty()) {
+        val itemCount = fileCount + links.size
+        val countLabel = if (itemCount == 1) "1 item" else "$itemCount items"
+        val totalSummary = if (fileCount > 0) {
+            "<span class=\"pill\">$totalSize files</span>"
+        } else {
+            "<span class=\"pill\">Links open directly</span>"
+        }
+        val heroHeading = if (files.isEmpty() && links.isNotEmpty()) "Links ready for you" else "Download shared files"
+        val linkRows = links.filter(::isWebLink).map { link ->
+            val safeLink = escapeHtml(link)
+            val host = escapeHtml(Uri.parse(link).host.orEmpty())
+            """
+            <article class="file-card">
+              <div class="file-type" aria-hidden="true">URL</div>
+              <div class="file-info">
+                <h2 class="file-name" title="$safeLink">$host</h2>
+                <p class="file-size">$safeLink</p>
+              </div>
+              <a class="download-button" href="$safeLink" target="_blank" rel="noopener noreferrer">
+                <span aria-hidden="true">↗</span><span>Open link</span>
+              </a>
+            </article>
+            """.trimIndent()
+        }.joinToString("\n")
+        val linkSection = if (linkRows.isNotEmpty()) {
+            """
+            <section aria-label="Shared links">
+              <div class="section-heading"><h2>Shared links</h2><span>Open a link shared by the sender</span></div>
+              <div class="file-list">$linkRows</div>
+            </section>
+            """.trimIndent()
+        } else {
+            ""
+        }
+        val rows = if (files.isEmpty() && links.isEmpty()) {
             """
             <section class="empty-state" aria-live="polite">
               <div class="empty-icon" aria-hidden="true">↓</div>
-              <h2>No files are ready yet</h2>
-              <p>Ask the sender to select files and try again.</p>
+              <h2>Nothing is ready yet</h2>
+              <p>Ask the sender to add files or links and try again.</p>
             </section>
             """.trimIndent()
         } else {
@@ -1014,6 +1059,16 @@ object EssentialShareServer {
                 </article>
                 """.trimIndent()
             }.joinToString("\n")
+        }
+        val filesSection = if (files.isNotEmpty()) {
+            """
+            <section aria-label="Shared files">
+              <div class="section-heading"><h2>Your files</h2><span>Choose a file to download</span></div>
+              <div class="file-list">$rows</div>
+            </section>
+            """.trimIndent()
+        } else {
+            ""
         }
 
         return """
@@ -1048,7 +1103,7 @@ object EssentialShareServer {
                 .file-type{display:grid;place-items:center;flex:0 0 48px;height:48px;border-radius:16px;background:var(--panel-strong);color:var(--accent);font-size:10px;font-weight:800;letter-spacing:.04em}
                 .file-info{flex:1;min-width:0}
                 .file-name{overflow:hidden;margin:0;font-size:15px;font-weight:680;text-overflow:ellipsis;white-space:nowrap}
-                .file-size{margin:4px 0 0;color:var(--muted);font-size:13px}
+                .file-size{margin:4px 0 0;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
                 .download-button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:999px;background:var(--accent);color:var(--accent-ink);font-size:14px;font-weight:750;text-decoration:none;white-space:nowrap;transition:transform .15s ease,filter .15s ease}
                 .download-button:hover{filter:brightness(1.07);transform:translateY(-1px)}
                 .download-button:focus-visible{outline:3px solid white;outline-offset:3px}
@@ -1070,14 +1125,12 @@ object EssentialShareServer {
                 </header>
                 <section class="hero">
                   <p class="eyebrow">Files ready for you</p>
-                  <h1>Download shared files</h1>
+                  <h1>$heroHeading</h1>
                   <p class="intro">Shared from <span class="sender">$safeDeviceName</span></p>
-                  <div class="summary"><span class="pill">$countLabel</span><span class="pill">$totalSize total</span></div>
+                  <div class="summary"><span class="pill">$countLabel</span>$totalSummary</div>
                 </section>
-                <section aria-label="Shared files">
-                  <div class="section-heading"><h2>Your files</h2><span>Choose a file to download</span></div>
-                  <div class="file-list">$rows</div>
-                </section>
+                $filesSection
+                $linkSection
                 <footer>Stay on the same local network while downloading. This link is managed by the sender’s device.</footer>
               </main>
             </body>

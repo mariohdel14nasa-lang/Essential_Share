@@ -117,9 +117,11 @@ class MeDropViewModel : ViewModel() {
 
     private fun syncServices(context: Context, settings: EssentialShareSettings) {
         val activeFiles = settings.activeSelectedFiles()
+        val activeLinks = settings.activeSelectedLinks()
         EssentialShareServer.updateSharedState(
             context = context,
             files = activeFiles,
+            links = activeLinks,
             deviceName = settings.deviceName,
             allowReceiving = settings.enableReceiving,
             startServer = false,
@@ -184,6 +186,44 @@ class MeDropViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    fun addLink(context: Context, rawLink: String): Boolean {
+        val link = rawLink.trim().trim('<', '>', '"', '\'')
+        val uri = runCatching { Uri.parse(link) }.getOrNull() ?: return false
+        if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) return false
+
+        val current = shareSettings.value ?: EssentialShareSettings()
+        val links = current.activeSelectedLinks()
+        if (link in links) return true
+        EssentialShareServer.rotateToken()
+        saveSettings(
+            context,
+            current.copy(
+                selectedLinks = links + link,
+                activeMode = ShareModeType.SEND,
+            ),
+        )
+        return true
+    }
+
+    fun addLinksFromText(context: Context, text: String): Int {
+        val candidates = Regex("https?://[^\\s<>\\\"']+")
+            .findAll(text)
+            .map { it.value.trimEnd('.', ',', ';', ':', ')', ']', '}') }
+            .distinct()
+            .toList()
+        return candidates.count { addLink(context, it) }
+    }
+
+    fun removeLink(context: Context, link: String) {
+        val current = shareSettings.value ?: EssentialShareSettings()
+        val remaining = current.activeSelectedLinks().filterNot { it == link }
+        EssentialShareServer.rotateToken()
+        saveSettings(
+            context,
+            current.copy(selectedLinks = remaining),
+        )
     }
 
     private fun scheduleImportedFileCleanup(context: Context) {

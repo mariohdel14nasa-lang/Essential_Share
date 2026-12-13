@@ -52,6 +52,7 @@ class BackgroundReceiveService : Service() {
         EssentialShareServer.updateSharedState(
             context = applicationContext,
             files = activeFiles,
+            links = settings.activeSelectedLinks(),
             deviceName = settings.deviceName,
             allowReceiving = true,
             startServer = true,

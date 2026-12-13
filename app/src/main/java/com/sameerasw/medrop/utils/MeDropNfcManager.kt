@@ -138,9 +138,11 @@ object MeDropNfcManager {
     private suspend fun prepareServerAndHce(context: Context, settings: EssentialShareSettings) {
         withContext(Dispatchers.IO) {
             val activeFiles = settings.activeSelectedFiles()
+            val activeLinks = settings.activeSelectedLinks()
             EssentialShareServer.updateSharedState(
                 context = context,
                 files = activeFiles,
+                links = activeLinks,
                 deviceName = settings.deviceName,
                 allowReceiving = settings.enableReceiving,
             )
@@ -190,6 +192,15 @@ object MeDropNfcManager {
                     uri.pathSegments.size > 1 && uri.pathSegments.first() == "r"
             }
 
+    private fun sharedLinkUri(message: NdefMessage): Uri? =
+        message.records.asSequence()
+            .mapNotNull { it.toUri() }
+            .firstOrNull { uri ->
+                uri.scheme in setOf("http", "https") &&
+                    uri.host != null &&
+                    uri.pathSegments.firstOrNull() !in setOf("d", "r")
+            }
+
     private fun handleNdefMessage(
         activity: Activity,
         message: NdefMessage,
@@ -201,9 +212,9 @@ object MeDropNfcManager {
             return true
         }
 
-        val receiveUri = receivePageUri(message) ?: return false
+        val webUri = receivePageUri(message) ?: sharedLinkUri(message) ?: return false
         activity.runOnUiThread {
-            val intent = Intent(Intent.ACTION_VIEW, receiveUri)
+            val intent = Intent(Intent.ACTION_VIEW, webUri)
             try {
                 activity.startActivity(intent)
             } catch (_: ActivityNotFoundException) {

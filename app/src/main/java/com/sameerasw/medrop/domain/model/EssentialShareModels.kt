@@ -79,6 +79,7 @@ data class NfcTransferPayload(
     val senderName: String,
     val baseUrl: String,
     val files: List<NfcFileDescriptor>,
+    val links: List<String> = emptyList(),
 )
 
 data class NfcFileDescriptor(
@@ -99,10 +100,13 @@ data class EssentialShareSettings(
     val enableWebFallback: Boolean = true,
     val activeMode: ShareModeType = ShareModeType.SEND,
     val selectedFiles: List<SharedFileItem> = emptyList(),
+    val selectedLinks: List<String> = emptyList(),
     val transferHistory: List<TransferRecord> = emptyList(),
     val customBundleTitle: String? = null,
 ) {
     fun activeSelectedFiles(): List<SharedFileItem> = selectedFiles.filter { it.isSelected }
+
+    fun activeSelectedLinks(): List<String> = selectedLinks.orEmpty()
 
     fun totalSelectedSize(): Long = activeSelectedFiles().sumOf { it.sizeBytes }
 

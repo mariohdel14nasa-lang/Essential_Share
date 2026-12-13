@@ -23,6 +23,7 @@
     <string name="feat_share_transfer_method">Transfer method</string>
     <string name="feat_share_method_wifi">Wi-Fi</string>
     <string name="feat_share_method_bluetooth">Bluetooth</string>
+    <string name="feat_share_bluetooth_scanning">Bluetooth Scanning</string>
     <string name="feat_share_method_cable">USB cable</string>
     <string name="feat_share_method_nfc">NFC</string>
     <string name="feat_share_method_qr">QR code</string>
@@ -203,4 +204,18 @@
     <string name="feat_share_bt_permission_rationale">Bluetooth permissions are used to find nearby Essential Share devices and transfer files directly.</string>
     <string name="feat_share_bt_open_settings">Bluetooth scanning needs Nearby devices permission. You can enable it in app settings.</string>
     <string name="feat_share_wifi_direct_waiting_for_peer">Connected. Waiting for the other device to receive the files…</string>
+    <string name="feat_share_add_link_title">Add a link</string>
+    <string name="feat_share_link_placeholder">https://example.com</string>
+    <string name="feat_share_paste_link">Paste</string>
+    <string name="feat_share_add_link">Add</string>
+    <string name="feat_share_remove_link">Remove</string>
+    <string name="feat_share_link_added">Link added</string>
+    <string name="feat_share_link_not_found">No valid web link found</string>
+    <string name="feat_share_invalid_link">Enter a valid http or https link</string>
+    <string name="feat_share_links_ready">Links ready to share</string>
+    <string name="feat_share_shared_links">Shared links</string>
+    <string name="feat_share_open_link">Open link</string>
+    <string name="feat_share_link_host">Open this link shared by the sender</string>
+    <string name="feat_share_share_text">Share text</string>
+    <string name="feat_share_more_actions">More actions</string>
 </resources>

@@ -72,7 +72,14 @@ class MeDropHceService : HostApduService() {
             includeWebFallback: Boolean,
         ): ByteArray? {
             val records = mutableListOf<NdefRecord>()
-            if (includeWebFallback && !fallbackUrl.isNullOrBlank()) {
+            val sharedLinks = payload?.links.orEmpty().filter { link ->
+                val uri = runCatching { android.net.Uri.parse(link) }.getOrNull()
+                uri != null && uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank()
+            }
+            sharedLinks.forEach { link ->
+                records.add(NdefRecord.createUri(link))
+            }
+            if (sharedLinks.isEmpty() && includeWebFallback && !fallbackUrl.isNullOrBlank()) {
                 records.add(NdefRecord.createUri(fallbackUrl))
             }
             if (payload != null) {
@@ -120,11 +127,14 @@ class MeDropHceService : HostApduService() {
                 val settings = gson.fromJson(json, EssentialShareSettings::class.java) ?: return
                 val activeFiles = settings.activeSelectedFiles()
                 val isReceiveMode = settings.activeMode == ShareModeType.RECEIVE && settings.enableReceiving
-                val isSendMode = settings.activeMode == ShareModeType.SEND && activeFiles.isNotEmpty()
+                val activeLinks = settings.activeSelectedLinks()
+                val isSendMode = settings.activeMode == ShareModeType.SEND &&
+                    (activeFiles.isNotEmpty() || activeLinks.isNotEmpty())
                 if (isReceiveMode || isSendMode) {
                     EssentialShareServer.updateSharedState(
                         context = this,
                         files = activeFiles,
+                        links = activeLinks,
                         deviceName = settings.deviceName,
                         allowReceiving = settings.enableReceiving,
                     )

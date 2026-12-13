@@ -23,6 +23,7 @@
     <string name="feat_share_transfer_method">Método de transferencia</string>
     <string name="feat_share_method_wifi">Wi-Fi</string>
     <string name="feat_share_method_bluetooth">Bluetooth</string>
+    <string name="feat_share_bluetooth_scanning">Escaneo Bluetooth</string>
     <string name="feat_share_method_cable">Cable USB</string>
     <string name="feat_share_method_nfc">NFC</string>
     <string name="feat_share_method_qr">Código QR</string>
@@ -203,4 +204,18 @@
     <string name="feat_share_bt_permission_rationale">Los permisos Bluetooth se usan para encontrar dispositivos Essential Share cercanos y transferir archivos directamente.</string>
     <string name="feat_share_bt_open_settings">El escaneo Bluetooth necesita el permiso Dispositivos cercanos. Puedes activarlo en los ajustes de la app.</string>
     <string name="feat_share_wifi_direct_waiting_for_peer">Conectado. Esperando a que el otro dispositivo reciba los archivos…</string>
+    <string name="feat_share_add_link_title">Añadir enlace</string>
+    <string name="feat_share_link_placeholder">https://example.com</string>
+    <string name="feat_share_paste_link">Pegar</string>
+    <string name="feat_share_add_link">Añadir</string>
+    <string name="feat_share_remove_link">Quitar</string>
+    <string name="feat_share_link_added">Enlace añadido</string>
+    <string name="feat_share_link_not_found">No se encontró un enlace web válido</string>
+    <string name="feat_share_invalid_link">Introduce un enlace http o https válido</string>
+    <string name="feat_share_links_ready">Enlaces listos para compartir</string>
+    <string name="feat_share_shared_links">Enlaces compartidos</string>
+    <string name="feat_share_open_link">Abrir enlace</string>
+    <string name="feat_share_link_host">Abre este enlace compartido por el remitente</string>
+    <string name="feat_share_share_text">Compartir texto</string>
+    <string name="feat_share_more_actions">Más opciones</string>
 </resources>

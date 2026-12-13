@@ -59,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -168,8 +169,10 @@ fun MeDropBottomSheet(
     val isImportingFiles by viewModel.isImportingFiles
     val hasFileImportError by viewModel.hasFileImportError
     val activeFiles = safeSettings.activeSelectedFiles()
+    val activeLinks = safeSettings.activeSelectedLinks()
+    var linkInput by remember { mutableStateOf("") }
 
-    var sheetMode by remember(initialMode) {
+    var sheetMode by remember(initialMode, safeSettings.activeMode) {
         mutableStateOf(
             when (initialMode) {
                 ShareModeType.RECEIVE -> ShareModeType.RECEIVE
@@ -358,15 +361,6 @@ fun MeDropBottomSheet(
         }
     }
 
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.addFilesFromUris(context, uris)
-            sheetMode = ShareModeType.SEND
-        }
-    }
-
     // Collect incoming transfers while sheet is visible
     LaunchedEffect(Unit) {
         EssentialShareServer.receivedTransfers.collect { bundle ->
@@ -507,9 +501,9 @@ fun MeDropBottomSheet(
     }
 
     val shouldListenForNfc = hasLocalNetworkAccess && safeSettings.enableReceiving &&
-        sheetMode == ShareModeType.SEND && activeFiles.isEmpty()
+        sheetMode == ShareModeType.SEND && activeFiles.isEmpty() && activeLinks.isEmpty()
     val shouldBroadcastNfc = hasLocalNetworkAccess && (
-        (sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty()) ||
+        (sheetMode == ShareModeType.SEND && (activeFiles.isNotEmpty() || activeLinks.isNotEmpty())) ||
             (sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving)
         )
 
@@ -605,7 +599,7 @@ fun MeDropBottomSheet(
         }
     }
 
-    LaunchedEffect(transferMethod, sheetMode, activeFiles, safeSettings.enableReceiving) {
+    LaunchedEffect(transferMethod, sheetMode, activeFiles, activeLinks, safeSettings.enableReceiving) {
         if (transferMethod != TransferMethod.CABLE) {
             cableTransferUrl = null
             return@LaunchedEffect
@@ -615,7 +609,7 @@ fun MeDropBottomSheet(
                 when {
                     sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving ->
                         EssentialShareServer.getReceivePageUrl(preferUsb = true)
-                    sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty() ->
+                    sheetMode == ShareModeType.SEND && (activeFiles.isNotEmpty() || activeLinks.isNotEmpty()) ->
                         EssentialShareServer.getDownloadPageUrl(preferUsb = true)
                     else -> {
                         EssentialShareServer.refreshLocalUrl(preferUsb = true)
@@ -627,12 +621,12 @@ fun MeDropBottomSheet(
         }
     }
 
-    val transferUrl = remember(transferMethod, sheetMode, serverUrl, activeFiles, cableTransferUrl) {
+    val transferUrl = remember(transferMethod, sheetMode, serverUrl, activeFiles, activeLinks, cableTransferUrl) {
         when (transferMethod) {
             TransferMethod.QR -> when {
                 sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving ->
                     EssentialShareServer.getPageUrl(ShareModeType.RECEIVE)
-                sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty() ->
+                sheetMode == ShareModeType.SEND && (activeFiles.isNotEmpty() || activeLinks.isNotEmpty()) ->
                     EssentialShareServer.getPageUrl(ShareModeType.SEND)
                 else -> null
             }
@@ -641,7 +635,7 @@ fun MeDropBottomSheet(
         }
     }
 
-    LaunchedEffect(isQrModeActive, transferUrl, sheetMode, activeFiles) {
+    LaunchedEffect(isQrModeActive, transferUrl, sheetMode, activeFiles, activeLinks) {
         qrBitmap = null
         if (isQrModeActive && !transferUrl.isNullOrBlank()) {
             withContext(Dispatchers.IO) {
@@ -805,6 +799,76 @@ fun MeDropBottomSheet(
                 }
             }
 
+                if (sheetMode == ShareModeType.SEND) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.feat_share_add_link_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextField(
+                                value = linkInput,
+                                onValueChange = { linkInput = it },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                placeholder = { Text(stringResource(R.string.feat_share_link_placeholder)) },
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                            as? android.content.ClipboardManager
+                                        val pasted = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                        if (!pasted.isNullOrBlank()) {
+                                            val count = viewModel.addLinksFromText(context, pasted)
+                                            if (count > 0) linkInput = ""
+                                            Toast.makeText(
+                                                context,
+                                                if (count > 0) R.string.feat_share_link_added else R.string.feat_share_link_not_found,
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    },
+                                ) { Text(stringResource(R.string.feat_share_paste_link)) }
+                                Button(
+                                    onClick = {
+                                        if (viewModel.addLink(context, linkInput)) {
+                                            linkInput = ""
+                                        } else {
+                                            Toast.makeText(context, R.string.feat_share_invalid_link, Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = linkInput.isNotBlank(),
+                                ) { Text(stringResource(R.string.feat_share_share_text)) }
+                            }
+                        }
+                        activeLinks.forEach { link ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = link,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                TextButton(onClick = { viewModel.removeLink(context, link) }) {
+                                    Text(stringResource(R.string.feat_share_remove_link))
+                                }
+                            }
+                        }
+                    }
+                }
+
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -821,6 +885,7 @@ fun MeDropBottomSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth(),
                 )
+
                 val wifiSelected = transferMethod in setOf(TransferMethod.NFC, TransferMethod.QR, TransferMethod.WIFI_DISCOVERY)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -971,7 +1036,7 @@ fun MeDropBottomSheet(
                 if (transferMethod == TransferMethod.QR && transferUrl.isNullOrBlank()) {
                     val qrMessage = when {
                         sheetMode == ShareModeType.RECEIVE && !safeSettings.enableReceiving -> R.string.feat_share_receiving_paused_desc
-                        sheetMode == ShareModeType.SEND && activeFiles.isEmpty() -> R.string.feat_share_qr_select_files
+                        sheetMode == ShareModeType.SEND && activeFiles.isEmpty() && activeLinks.isEmpty() -> R.string.feat_share_qr_select_files
                         else -> R.string.feat_share_connect_wifi_desc
                     }
                     Text(
@@ -1007,7 +1072,7 @@ fun MeDropBottomSheet(
                         } else {
                             val cableMessage = when {
                                 sheetMode == ShareModeType.RECEIVE && !safeSettings.enableReceiving -> R.string.feat_share_receiving_paused_desc
-                                sheetMode == ShareModeType.SEND && activeFiles.isEmpty() -> R.string.feat_share_cable_select_files
+                                sheetMode == ShareModeType.SEND && activeFiles.isEmpty() && activeLinks.isEmpty() -> R.string.feat_share_cable_select_files
                                 else -> R.string.feat_share_cable_waiting
                             }
                             Text(stringResource(cableMessage), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1018,7 +1083,7 @@ fun MeDropBottomSheet(
                                     cableTransferUrl = withContext(Dispatchers.IO) {
                                         when {
                                             sheetMode == ShareModeType.RECEIVE && safeSettings.enableReceiving -> EssentialShareServer.getReceivePageUrl(preferUsb = true)
-                                            sheetMode == ShareModeType.SEND && activeFiles.isNotEmpty() -> EssentialShareServer.getDownloadPageUrl(preferUsb = true)
+                                            sheetMode == ShareModeType.SEND && (activeFiles.isNotEmpty() || activeLinks.isNotEmpty()) -> EssentialShareServer.getDownloadPageUrl(preferUsb = true)
                                             else -> {
                                                 EssentialShareServer.refreshLocalUrl(preferUsb = true)
                                                 null
@@ -1052,6 +1117,7 @@ fun MeDropBottomSheet(
 
                 val hasContent = sheetMode == ShareModeType.RECEIVE ||
                     activeFiles.isNotEmpty() ||
+                    activeLinks.isNotEmpty() ||
                     transferMethod == TransferMethod.WIFI_DISCOVERY ||
                     transferMethod == TransferMethod.QR
 
@@ -1095,7 +1161,7 @@ fun MeDropBottomSheet(
                             )
                         } else {
                             safeSettings.effectiveBundleTitle(
-                                fallbackEmpty = stringResource(R.string.feat_share_no_files),
+                                fallbackEmpty = if (activeLinks.isNotEmpty()) stringResource(R.string.feat_share_links_ready) else stringResource(R.string.feat_share_no_files),
                                 multipleFormat = stringResource(R.string.feat_share_multiple_files_title),
                             )
                         }
@@ -1143,7 +1209,7 @@ fun MeDropBottomSheet(
                         } else {
                             stringResource(
                                 R.string.feat_share_files_summary,
-                                activeFiles.size,
+                                activeFiles.size + activeLinks.size,
                                 FileShareUtils.formatFileSize(safeSettings.totalSelectedSize()),
                             )
                         }
@@ -1158,7 +1224,7 @@ fun MeDropBottomSheet(
                     }
 
                     if (isEditingTitle) {
-                        val defaultTitle = if (activeFiles.size == 1) activeFiles.first().name else ""
+                        val defaultTitle = if (activeFiles.size == 1) activeFiles.first().name else if (activeLinks.size == 1) Uri.parse(activeLinks.first()).host.orEmpty() else ""
                         EditFieldBottomSheet(
                             title = stringResource(R.string.feat_share_rename_bundle),
                             initialValue = safeSettings.customBundleTitle ?: defaultTitle,
@@ -1380,28 +1446,7 @@ fun MeDropBottomSheet(
                         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                     ) {
                         val shapesLeading = ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        val shapesMiddle = ButtonGroupDefaults.connectedMiddleButtonShapes()
                         val shapesTrailing = ButtonGroupDefaults.connectedTrailingButtonShapes()
-
-                        Button(
-                            onClick = {
-                                HapticUtil.performVirtualKeyHaptic(view)
-                                filePickerLauncher.launch(arrayOf("*/*"))
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
-                            shape = shapesLeading.shape,
-                            colors = ButtonDefaults.filledTonalButtonColors(),
-                        ) {
-                            Icon(
-                                painter = painterResource(
-                                    id = R.drawable.rounded_add_24,
-                                ),
-                                contentDescription = stringResource(R.string.feat_share_select_files),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
 
                         Button(
                             onClick = {
@@ -1412,7 +1457,7 @@ fun MeDropBottomSheet(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp),
-                            shape = shapesMiddle.shape,
+                            shape = shapesLeading.shape,
                             colors = if (isQrModeActive) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
                         ) {
                             Icon(
@@ -1469,15 +1514,6 @@ fun MeDropBottomSheet(
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(
-                                onClick = {
-                                    HapticUtil.performVirtualKeyHaptic(view)
-                                    filePickerLauncher.launch(arrayOf("*/*"))
-                                },
-                                shape = Shapes.medium,
-                            ) {
-                                Text(text = stringResource(R.string.feat_share_select_files))
-                            }
                             Button(
                                 onClick = {
                                     HapticUtil.performVirtualKeyHaptic(view)

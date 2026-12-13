@@ -292,6 +292,9 @@ class MainActivity : AppCompatActivity() {
                             if (streamUris.isNotEmpty()) {
                                 viewModel.addFilesFromUris(context, streamUris)
                             }
+                            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { viewModel.addLinksFromText(context, it) }
                             viewModel.setActiveMode(context, ShareModeType.SEND)
                         }
                         BackgroundReceiveService.ACTION_OPEN_RECEIVED -> {
