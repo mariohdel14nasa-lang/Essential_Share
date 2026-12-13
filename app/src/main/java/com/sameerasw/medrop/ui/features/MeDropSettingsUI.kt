@@ -70,10 +70,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -85,6 +81,7 @@ import androidx.graphics.shapes.toPath
 import coil.compose.AsyncImage
 import com.sameerasw.medrop.MainActivity
 import com.sameerasw.medrop.R
+import com.sameerasw.medrop.ui.theme.XmindVariable
 import com.sameerasw.medrop.domain.model.EssentialShareSettings
 import com.sameerasw.medrop.domain.model.ReceivedTransferBundle
 import com.sameerasw.medrop.domain.model.ShareModeType
@@ -423,16 +420,7 @@ fun MeDropHeaderUI(
                                 text = headline,
                                 modifier = Modifier.basicMarquee(),
                                 style = MaterialTheme.typography.headlineLarge.copy(
-                                    fontFamily = FontFamily(
-                                        Font(
-                                            R.font.google_sans_flex,
-                                            variationSettings = FontVariation.Settings(
-                                                FontVariation.width(150f),
-                                                FontVariation.weight(FontWeight.Normal.weight),
-                                                FontVariation.Setting("ROND", 100f),
-                                            ),
-                                        ),
-                                    ),
+                                    fontFamily = XmindVariable,
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -488,16 +476,7 @@ fun MeDropHeaderUI(
                             text = safeSettings.deviceName,
                             modifier = Modifier.basicMarquee(),
                             style = MaterialTheme.typography.headlineLarge.copy(
-                                fontFamily = FontFamily(
-                                    Font(
-                                        R.font.google_sans_flex,
-                                        variationSettings = FontVariation.Settings(
-                                            FontVariation.width(150f),
-                                            FontVariation.weight(FontWeight.Normal.weight),
-                                            FontVariation.Setting("ROND", 100f),
-                                        ),
-                                    ),
-                                ),
+                                fontFamily = XmindVariable,
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -536,16 +515,7 @@ fun MeDropHeaderUI(
                             .padding(vertical = 4.dp, horizontal = 8.dp)
                             .basicMarquee(),
                         style = MaterialTheme.typography.headlineLarge.copy(
-                            fontFamily = FontFamily(
-                                Font(
-                                    R.font.google_sans_flex,
-                                    variationSettings = FontVariation.Settings(
-                                        FontVariation.width(150f),
-                                        FontVariation.weight(FontWeight.Normal.weight),
-                                        FontVariation.Setting("ROND", 100f),
-                                    ),
-                                ),
-                            ),
+                            fontFamily = XmindVariable,
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
